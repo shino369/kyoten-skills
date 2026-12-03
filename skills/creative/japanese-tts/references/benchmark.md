@@ -37,6 +37,33 @@ Long requests (Drama `Q4_K`, one 300-character text):
 | One request, `--voice none`     | 53.8 s | complete except the last two words            |
 | Three requests, same voice file | 27 s   | complete, 0.31–0.32 s first audio each        |
 
+## With a reference voice (2026-12-04)
+
+Same machine and prompts, seeds 1–3, a 22 s free-material sample of an adult woman as the voice
+file (no caption). Drama needs the reference's words: the first run used an ASR transcript with
+two misheard words; "clean" used an 11 s span whose words were certain. Similarity: cosine of
+SpeechBrain ECAPA (VoxCeleb) embeddings against the sample, median over complete takes; the same
+measure gives 0.41–0.45 for the caption-only takes above (an unrelated voice). Tail: the last 2 s
+of a take against the rest of it, takes over 5 s.
+
+| Model, reference                                   | Complete (coverage ≥ 0.6) | Coverage mean | Similarity | Tail median / min |
+| -------------------------------------------------- | ------------------------- | ------------- | ---------- | ----------------- |
+| `irodori-tts-mf`, full sample                      | 14 / 15                   | 0.82          | 0.80       | 0.66 / 0.36       |
+| `irodori-tts` 40 steps, full sample                | 15 / 15                   | 0.87          | 0.79       | 0.67 / 0.54       |
+| Drama `Q4_K`, full sample                          | 10 / 15                   | 0.63          | 0.84       | 0.74 / 0.55       |
+| Drama `Q4_K`, clean span                           | 12 / 15                   | 0.68          | 0.81       | 0.68 / 0.52       |
+| Drama small IQ3_XXS, full sample                   | 6 / 15                    | 0.40          | 0.83       | 0.71 / 0.55       |
+| Drama `Q4_K`, clean span, one sentence per request | 30 / 33 sentences         | 0.77          | 0.71*      | 0.69 / 0.46       |
+
+\* Short clips give noisier embeddings. The three failed sentences were empty (0.05 s); retrying
+two of them with four other seeds each gave 7 complete takes of 8.
+
+- Speed was as without a reference (Irodori MF 0.13–0.22 s first audio, RTFx 9–10; Drama
+  RTFx 1.1–1.25 on complete takes), except Drama's first request in a voice: 1.6 s first audio
+  with the 22 s reference, 1.0 s with the 11 s span.
+- The Irodori takes whose ending drifted most (tail 0.36–0.54) all end in a short sentence
+  (「かわいいなぁ。」, 「おやすみ、また明日ね。」). Without a voice file the same measure reached 0.18.
+
 ## speech.cpp's published numbers
 
 From speech.cpp's model pages (20 Japanese sentences, one reference voice, one request at a

@@ -23,8 +23,12 @@ expressiveness). Full tables and other machines: [references/benchmark.md](refer
 
 RTFx is audio seconds per compute second (above 1 streams without gaps). In a listening test (one listener) for
 cute and whispered voices, Drama sounded clearly better; Irodori is the practical choice when
-speed, memory, or the MIT licence matter. Drama streams frame by frame; Irodori makes each
-sentence whole, then streams it.
+speed, memory, or the MIT licence matter (Irodori fits phones). Drama streams frame by frame;
+Irodori makes each sentence whole, then streams it.
+
+Cloning a 22 s reference (speaker similarity by ECAPA; unrelated voices score about 0.43): Drama
+`Q4_K` 0.84 and steadier to the end of a take, Irodori 0.79–0.80. But Drama with a voice file cut
+off more takes (5 of 15 with several sentences per request), so follow "Long text" below.
 
 Licences: [Drama-3-Japanese](https://huggingface.co/Aratako/Drama-3-Japanese/blob/main/LICENSE),
 [Irodori-TTS v4.1](https://huggingface.co/Aratako/Irodori-TTS-v4.1-Small) (Large: Gemma terms).
@@ -86,17 +90,24 @@ speech tts irodori-tts-mf --add-voice echan=echan-irodori.voice.gguf --voice ech
 - A voice file holds codec codes, not audio: an Irodori one works with every Irodori model, a
   Drama one with every Drama file of the same codec hash. Copy it to other machines.
 - Drop the caption once a voice file is given (Irodori may still take `--instructions` for style).
+- Drama reads the reference's words: use a clean span whose words you are sure of. Split a
+  recording at its pauses (`ffmpeg -af silencedetect=noise=-35dB:d=0.35`), transcribe each part
+  with `speech asr qwen3-asr-1.7b`, and keep the clear ones (10–15 s). Measured: the full 22 s
+  sample with two misheard words cut off 5 of 15 takes; a clean 11 s span, 3 of 15.
 - Recordings of a real person need their consent.
 
 ## Long text and cut-off takes
 
-- Send one or two sentences per request (cut at `。！？`, then `、`; about 80 characters), with
-  the same voice file each time. Measured with Drama: one 300-character request lost a third of
-  its text; the same text in three requests was complete. Irodori refuses a request it predicts
-  longer than 30 s, and MF may slur words past about 100 characters of one sentence.
-- Check takes: complete ones ran 2–5 characters per second (whispers slowest). A take above about
-  8 per second dropped text; retry with another seed. A long silence can hide a cut:
-  `speech asr qwen3-asr-0.6b out.wav` shows what was said.
+- Drama: one sentence per request (cut at `。！？`, then `、` past about 80 characters), same
+  voice file each time. Measured: one 300-character request lost a third of its text; with a
+  reference voice, 3 of 33 one-sentence requests came back empty, and another seed fixed 7 of 8
+  retries.
+- Irodori: speech.cpp already speaks one sentence per request. It refuses a request predicted
+  past 30 s; MF may slur words past about 100 characters of one sentence; a very short last
+  sentence (「かわいいなぁ。」) can still drift slightly from the voice file.
+- Check every take and retry up to twice with another seed when it is under 0.3 s or runs above
+  8 characters per second (complete takes ran 2–5; whispers slowest). A long silence can hide a
+  cut: `speech asr qwen3-asr-0.6b out.wav` shows what was said.
 
 ## Serve and stream
 
