@@ -5,33 +5,44 @@ Reusable [Agent Skills](https://skills.sh) originally built for the
 
 - `skills/dependencies/` — pnpm dependency and security maintenance (included in `kyoten` by default)
 - `skills/translation/` — EN ↔ JA ↔ zh-TW trilingual translation (included in `kyoten` by default)
-- `skills/creative/` — image cutout/recolouring, Unity/KiriKiri game image extraction, PSD flat-colour cleanup, and image-to-Live2D rigging (opt-in)
+- `skills/creative/` — image cutout/recolouring, Unity/KiriKiri game image extraction, PSD flat-colour cleanup, image-to-Live2D rigging, and local Japanese TTS (opt-in)
 
 ## Install
 
-Install interactively or pick specific skills with [skills.sh](https://skills.sh):
+### In kyoten (recommended)
+
+The default set (dependencies + translation) is pinned in kyoten's `skills-lock.json` and installed
+by `kyoten init` / `pnpm workspace:setup`. Add opt-in skills with
+[`kyoten plugin`](https://github.com/shino369/kyoten/blob/main/docs/plugins.md); it records them in
+the git-ignored `skills-lock.local.json`, links them for every harness, and keeps them across
+`kyoten update`:
+
+```bash
+# from anywhere (the kyoten launcher)
+kyoten plugin add --url shino369/kyoten-skills --skill transparent-background
+
+# inside the kyoten workspace
+pnpm plugin add --url shino369/kyoten-skills --skill game-image-extraction psd-flats-cleanup
+pnpm plugin add --url shino369/kyoten-skills --skill live2d-from-image japanese-tts
+
+kyoten plugin list --skill                 # what is installed
+kyoten plugin remove --skill japanese-tts  # undoable: moved to tasks/.trash/ for 7 days
+```
+
+### Other workspaces (skills.sh)
+
+Without kyoten, install with [skills.sh](https://skills.sh):
 
 ```bash
 # Interactive picker (choose which skills to install)
 npx skills add shino369/kyoten-skills
 
-# Install the kyoten default set (dependencies + translation)
+# Pick specific skills
 npx skills add shino369/kyoten-skills --skill dependency-update security-update translation-expertise
+npx skills add shino369/kyoten-skills --skill transparent-background --agent claude-code codex -y
 
-# Install opt-in creative skills on demand
-npx skills add shino369/kyoten-skills --skill transparent-background
-npx skills add shino369/kyoten-skills --skill game-image-extraction
-npx skills add shino369/kyoten-skills --skill psd-flats-cleanup
-npx skills add shino369/kyoten-skills --skill live2d-from-image
-```
-
-Using `pnpm` (e.g. inside `kyoten`):
-
-```bash
-pnpm dlx skills add shino369/kyoten-skills --skill transparent-background --agent claude-code codex -y
-pnpm dlx skills add shino369/kyoten-skills --skill game-image-extraction --agent claude-code codex -y
-pnpm dlx skills add shino369/kyoten-skills --skill psd-flats-cleanup --agent claude-code codex -y
-pnpm dlx skills add shino369/kyoten-skills --skill live2d-from-image --agent claude-code codex -y
+# with pnpm
+pnpm dlx skills add shino369/kyoten-skills --skill japanese-tts --agent claude-code codex -y
 ```
 
 ## Available Skills
@@ -53,12 +64,13 @@ pnpm dlx skills add shino369/kyoten-skills --skill live2d-from-image --agent cla
 
 Not installed by default during `kyoten` initialization; install individually when needed.
 
-| Skill                                                                       | Description                                                                                                                                                                                                                       | Runtime                                                                    |
-| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| [`transparent-background`](skills/creative/transparent-background/SKILL.md) | Turn flat-background images into clean transparent PNGs, fix halos/specks, and recolour separate shapes.                                                                                                                          | `uv` (Python 3.12 + Pillow, NumPy, SciPy)                                  |
-| [`game-image-extraction`](skills/creative/game-image-extraction/SKILL.md)   | Extract, convert, and verify images from Unity (`*_Data`/Addressables) and KiriKiri2/Z (`.xp3`/TLG/PSB-PIMG) games.                                                                                                               | `uv` (Python 3.12 + Pillow, optional `UnityPy`)                            |
-| [`psd-flats-cleanup`](skills/creative/psd-flats-cleanup/SKILL.md)           | Clean up rough flats in a layered PSD so the paint follows the lineart; writes an editable PSD copy and a review PNG. By [staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper)). | `uv` (Python 3.12 + `psd-tools`, Pillow, NumPy, SciPy)                     |
-| [`live2d-from-image`](skills/creative/live2d-from-image/SKILL.md)           | Turn illustrations or sprite parts into Live2D Cubism v5 models (`.moc3`, VTS, WebGL, GIF) via See-through + PSD2Live.                                                                                                            | `uv` (Python 3.12 + Pillow, NumPy, SciPy, `psd-tools`), PSD2Live, Node 24+ |
+| Skill                                                                       | Description                                                                                                                                                                                                                        | Runtime                                                                    |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| [`transparent-background`](skills/creative/transparent-background/SKILL.md) | Turn flat-background images into clean transparent PNGs, fix halos/specks, and recolour separate shapes.                                                                                                                           | `uv` (Python 3.12 + Pillow, NumPy, SciPy)                                  |
+| [`game-image-extraction`](skills/creative/game-image-extraction/SKILL.md)   | Extract, convert, and verify images from Unity (`*_Data`/Addressables) and KiriKiri2/Z (`.xp3`/TLG/PSB-PIMG) games.                                                                                                                | `uv` (Python 3.12 + Pillow, optional `UnityPy`)                            |
+| [`psd-flats-cleanup`](skills/creative/psd-flats-cleanup/SKILL.md)           | Clean up rough flats in a layered PSD so the paint follows the lineart; writes an editable PSD copy and a review PNG. By [staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper)).  | `uv` (Python 3.12 + `psd-tools`, Pillow, NumPy, SciPy)                     |
+| [`live2d-from-image`](skills/creative/live2d-from-image/SKILL.md)           | Turn illustrations or sprite parts into Live2D Cubism v5 models (`.moc3`, VTS, WebGL, GIF) via See-through + PSD2Live.                                                                                                             | `uv` (Python 3.12 + Pillow, NumPy, SciPy, `psd-tools`), PSD2Live, Node 24+ |
+| [`japanese-tts`](skills/creative/japanese-tts/SKILL.md)                     | Local Japanese TTS on speech.cpp with Drama-3-Japanese (most expressive: anime voices, whispered ASMR) or Irodori-TTS (fast, small, MIT): model choice with benchmarks, captions, tags/emoji, fixed voice files, streaming server. | `speech.cpp` (Metal / Vulkan / CPU), 2–22 GB of models, optional `ffmpeg`  |
 
 ## Development & Verification
 
