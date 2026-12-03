@@ -1,0 +1,128 @@
+---
+name: japanese-tts
+description: Synthesize Japanese speech locally on the speech.cpp runtime (Apple Metal, Vulkan, or CPU; no Python) with Aratako/Drama-3-Japanese ("drama3ja", most expressive, for cute anime voices and whispered ASMR) or Aratako/Irodori-TTS (fast, small, MIT). Covers choosing a model from measured speed, memory, and completeness benchmarks; setup with checksum checks; voice captions, Drama inline tags such as [囁き] and Irodori emoji such as 👂; fixing one voice with a voice file; splitting long text; a local OpenAI-style streaming server; and fixes for cut-off, silent, or drifting output. Use when the user asks for Japanese TTS, voice lines, ASMR or whisper audio, an anime or character voice, real-time spoken replies, to set up or compare Drama-3-Japanese or Irodori-TTS, or when Japanese TTS output is cut off or changes voice.
+---
+
+# Japanese TTS on speech.cpp (Drama-3-Japanese, Irodori-TTS)
+
+Both model families run on [speech.cpp](https://github.com/nyosegawa/speech.cpp), one native
+binary with an OpenAI-style server. Use speech.cpp 0.11.3 or later.
+
+## Choose a model
+
+Measured on an M4 Pro (48 GB, Metal): 5 prompts × 3 seeds, a "sweet anime girl" caption, streamed
+through `speech serve`. Coverage is the share of the text an ASR heard (intelligibility, not
+expressiveness). Full tables and other machines: [references/benchmark.md](references/benchmark.md).
+
+| Model (speech.cpp)                   | Memory   | First audio | RTFx     | Coverage, cut-offs | Best for                                  |
+| ------------------------------------ | -------- | ----------- | -------- | ------------------ | ----------------------------------------- |
+| `irodori-tts-mf` (4 steps, MIT)      | 2.0 GB   | 0.14–0.20 s | 9.2–10   | 0.86, 0 / 15       | Real time on any machine, quick drafts    |
+| `irodori-tts` (RF, 40 steps, MIT)    | 2.0 GB   | 1.0–2.0 s   | 2.1–2.7  | 0.88, 0 / 15       | Most accurate reading                     |
+| Drama-3-Japanese `Q4_K` (Fish Audio) | 21.1 GiB | 0.35–0.55 s | 1.1–1.25 | 0.80, 1 / 15       | Most expressive: whisper, breath, emotion |
+| Drama-3-Japanese `small-IQ3_XXS`     | 9.5 GiB  | 0.32–0.50 s | 1.0–1.25 | 0.73, 3 / 15       | Drama on 12–16 GB GPUs / 16–24 GB Macs    |
+
+RTFx is audio seconds per compute second (above 1 streams without gaps). In a listening test (one listener) for
+cute and whispered voices, Drama sounded clearly better; Irodori is the practical choice when
+speed, memory, or the MIT licence matter. Drama streams frame by frame; Irodori makes each
+sentence whole, then streams it.
+
+Licences: [Drama-3-Japanese](https://huggingface.co/Aratako/Drama-3-Japanese/blob/main/LICENSE),
+[Irodori-TTS v4.1](https://huggingface.co/Aratako/Irodori-TTS-v4.1-Small) (Large: Gemma terms).
+
+## Install speech.cpp
+
+Download the installer, read it, then run it (it checks the release's SHA-256; `--no-modify-path`
+leaves shell startup files alone):
+
+```bash
+f=$(mktemp) && curl -fsSL -o "$f" https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.sh
+less "$f"                       # read it before running
+sh "$f" --no-modify-path
+~/.local/bin/speech --version && ~/.local/bin/speech devices
+```
+
+Windows (PowerShell), instead of the README's `irm … | iex`:
+
+```powershell
+$f = Join-Path $env:TEMP "speech-install-$(Get-Random).ps1"
+Invoke-WebRequest https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.ps1 -OutFile $f
+Get-Content $f                  # read it before running
+powershell -ExecutionPolicy Bypass -File $f
+```
+
+Below, `speech` is the installed binary. Irodori models are fetched by name on first use (into
+the speech.cpp cache). Drama needs a manual download: [references/drama3ja.md](references/drama3ja.md).
+
+## Speak once
+
+```bash
+# Irodori: caption in --instructions, emoji in the text
+speech tts irodori-tts-mf --voice none --seed 1 -o out.wav \
+  --instructions "若い女の子の、甘くてかわいいアニメ声。近い距離感で、やわらかく話している。" "👂ねえ…耳、こっちに貸して。"
+
+# Drama: caption as the first bracket, tags in the text ($M = path of the .gguf)
+speech tts "$M" --voice none --seed 1 -o out.wav \
+  "[若い女の子の、甘くてかわいいアニメ声。近い距離感で、やわらかく話している。][耳元で][囁き]ねえ、耳、こっちに貸して。"
+```
+
+- Style controls: Drama tags in [references/drama3ja-tags.md](references/drama3ja-tags.md);
+  Irodori emoji in [references/irodori.md](references/irodori.md). An unknown Drama tag may be
+  read aloud; Irodori keeps only its listed emoji.
+- `--seed` repeats a take exactly on the same device. Keep the text quoted; a text that starts
+  with `-` goes after `--`.
+- Write English words and numbers the way they should sound (カナ, 漢数字) when it matters.
+
+## Fix one voice (voice file)
+
+With `--voice none` the voice changes per seed and request. For a character, make takes with the
+caption (seeds 1–6), let the user pick one, and turn it into a voice file:
+
+```bash
+speech voice irodori-tts-mf take-4.wav echan-irodori.voice.gguf                       # Irodori: audio only
+speech voice "$M" take-4.wav --transcript "<the exact words spoken>" echan.voice.gguf  # Drama: needs the words
+speech tts irodori-tts-mf --add-voice echan=echan-irodori.voice.gguf --voice echan -o line.wav "🫶今日もがんばったね。"
+```
+
+- A voice file holds codec codes, not audio: an Irodori one works with every Irodori model, a
+  Drama one with every Drama file of the same codec hash. Copy it to other machines.
+- Drop the caption once a voice file is given (Irodori may still take `--instructions` for style).
+- Recordings of a real person need their consent.
+
+## Long text and cut-off takes
+
+- Send one or two sentences per request (cut at `。！？`, then `、`; about 80 characters), with
+  the same voice file each time. Measured with Drama: one 300-character request lost a third of
+  its text; the same text in three requests was complete. Irodori refuses a request it predicts
+  longer than 30 s, and MF may slur words past about 100 characters of one sentence.
+- Check takes: complete ones ran 2–5 characters per second (whispers slowest). A take above about
+  8 per second dropped text; retry with another seed. A long silence can hide a cut:
+  `speech asr qwen3-asr-0.6b out.wav` shows what was said.
+
+## Serve and stream
+
+```bash
+speech serve irodori-tts-mf --port 8199 --add-voice echan=echan-irodori.voice.gguf
+curl -sN http://127.0.0.1:8199/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"input":"👂ねえ、少しだけ休憩しよ？","voice":"echan","response_format":"pcm"}' |
+  ffplay -loglevel error -nodisp -autoexit -f s16le -ar 48000 -ac 1 -i -
+```
+
+- The rate is in `X-Sample-Rate`: 48000 for Irodori, 44100 for Drama.
+- Members: `input`, `voice` (`none` or an added voice), `response_format` `wav` (default) or
+  `pcm`, `stream_format` `sse` (with `pcm`), `instructions` (Irodori), and model options by name
+  (`seed`, `steps`, `temperature`, …; `speech info <model>` lists them). Others are refused (400).
+- `wav` responses carry `X-Speech-Stop` (`complete`, `max_seconds`, `model_limit`).
+- One request at a time per model. It listens on 127.0.0.1 with no auth or TLS: never pass
+  `--host` with another address or `--cors-origin '*'`; use `ssh -L 8199:127.0.0.1:8199 host`.
+- To WAV: `ffmpeg -f s16le -ar <rate> -ac 1 -i in.pcm out.wav`.
+
+## Pitfalls
+
+| Symptom                               | Fix                                                                                                                                                                                                             |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not finite` logits (Drama)           | Update to speech.cpp 0.11.3+. Self-built CUDA is untested; use the official Vulkan, Metal, or CPU build. Still failing on Vulkan: `GGML_VK_DISABLE_F16=1 GGML_VK_DISABLE_COOPMAT=1 GGML_VK_DISABLE_COOPMAT2=1`. |
+| Voice changes between clips           | Use a voice file (above).                                                                                                                                                                                       |
+| Text missing, silence, stops early    | Shorter requests; retry with another seed; check with ASR (above).                                                                                                                                              |
+| `general.file_type ... is 23`         | The Drama IQ3 file needs a patched build: [references/drama3ja.md](references/drama3ja.md#smaller-machines-small-iq3_xxs).                                                                                      |
+| Slow; log says experts run on the CPU | Drama does not fit the GPU. Free GPU memory, use IQ3, or use Irodori.                                                                                                                                           |
+| Need LoRA, watermark, or a fine-tune  | Not in speech.cpp for Irodori; use the official PyTorch runtime ([references/irodori.md](references/irodori.md#outside-speechcpp)).                                                                             |
