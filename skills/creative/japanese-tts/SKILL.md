@@ -14,12 +14,12 @@ Measured on an M4 Pro (48 GB, Metal): 5 prompts × 3 seeds, a "sweet anime girl"
 through `speech serve`. Coverage is the share of the text an ASR heard (intelligibility, not
 expressiveness). Full tables and other machines: [references/benchmark.md](references/benchmark.md).
 
-| Model (speech.cpp)                   | Memory   | First audio | RTFx     | Coverage, cut-offs | Best for                                  |
-| ------------------------------------ | -------- | ----------- | -------- | ------------------ | ----------------------------------------- |
-| `irodori-tts-mf` (4 steps, MIT)      | 2.0 GB   | 0.14–0.20 s | 9.2–10   | 0.86, 0 / 15       | Real time on any machine, quick drafts    |
-| `irodori-tts` (RF, 40 steps, MIT)    | 2.0 GB   | 1.0–2.0 s   | 2.1–2.7  | 0.88, 0 / 15       | Most accurate reading                     |
-| Drama-3-Japanese `Q4_K` (Fish Audio) | 21.1 GiB | 0.35–0.55 s | 1.1–1.25 | 0.80, 1 / 15       | Most expressive: whisper, breath, emotion |
-| Drama-3-Japanese `small-IQ3_XXS`     | 9.5 GiB  | 0.32–0.50 s | 1.0–1.25 | 0.73, 3 / 15       | Drama on 12–16 GB GPUs / 16–24 GB Macs    |
+| Model (speech.cpp)                   | Memory   | First audio | RTFx      | Coverage, cut-offs | Best for                                  |
+| ------------------------------------ | -------- | ----------- | --------- | ------------------ | ----------------------------------------- |
+| `irodori-tts-mf` (4 steps, MIT)      | 2.0 GB   | 0.14–0.20 s | 9.2–10    | 0.86, 0 / 15       | Real time on any machine, quick drafts    |
+| `irodori-tts` (RF, 40 steps, MIT)    | 2.0 GB   | 1.0–2.0 s   | 2.1–2.7   | 0.88, 0 / 15       | Most accurate reading                     |
+| Drama-3-Japanese `Q4_K` (Fish Audio) | 21.1 GiB | 0.35–0.55 s | 1.1–1.25  | 0.80, 1 / 15       | Most expressive: whisper, breath, emotion |
+| Drama-3-Japanese `small-IQ3_XXS`     | 9.5 GiB  | 0.32–0.50 s | 0.96–1.25 | 0.73, 3 / 15       | Drama on 12–16 GB GPUs / 16–24 GB Macs    |
 
 RTFx is audio seconds per compute second (above 1 streams without gaps). In a listening test (one listener) for
 cute and whispered voices, Drama sounded clearly better; Irodori is the practical choice when
@@ -49,10 +49,17 @@ Windows (PowerShell), instead of the README's `irm … | iex`:
 
 ```powershell
 $f = Join-Path $env:TEMP "speech-install-$(Get-Random).ps1"
-Invoke-WebRequest https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.ps1 -OutFile $f
+Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.ps1 -OutFile $f
 Get-Content $f                  # read it before running
-powershell -ExecutionPolicy Bypass -File $f
+powershell -ExecutionPolicy Bypass -File $f -NoModifyPath
+$speech = Join-Path $env:LOCALAPPDATA "Programs\speech.cpp\current\speech.exe"
+& $speech --version; & $speech devices
 ```
+
+If a workspace policy blocks `Invoke-WebRequest` or `powershell`, download
+`speech-<version>-windows-x64-vulkan.zip` and `SHA256SUMS` from GitHub Releases with `curl.exe`,
+verify the SHA-256, and unpack into `%LOCALAPPDATA%\Programs\speech.cpp\<version>\` (see
+`speech.cpp`'s `docs/install.md`).
 
 Below, `speech` is the installed binary. Irodori models are fetched by name on first use (into
 the speech.cpp cache). Drama needs a manual download: [references/drama3ja.md](references/drama3ja.md).
@@ -91,9 +98,10 @@ speech tts irodori-tts-mf --add-voice echan=echan-irodori.voice.gguf --voice ech
   Drama one with every Drama file of the same codec hash. Copy it to other machines.
 - Drop the caption once a voice file is given (Irodori may still take `--instructions` for style).
 - Drama reads the reference's words: use a clean span whose words you are sure of. Split a
-  recording at its pauses (`ffmpeg -af silencedetect=noise=-35dB:d=0.35`), transcribe each part
-  with `speech asr qwen3-asr-1.7b`, and keep the clear ones (10–15 s). Measured: the full 22 s
-  sample with two misheard words cut off 5 of 15 takes; a clean 11 s span, 3 of 15.
+  recording at its pauses (`ffmpeg -i in.wav -af silencedetect=noise=-35dB:d=0.35 -f null -`),
+  transcribe each part with `speech asr qwen3-asr-1.7b`, and keep the clear ones (10–15 s).
+  Measured: the full 22 s sample with two misheard words cut off 5 of 15 takes; a clean 11 s span,
+  3 of 15.
 - Recordings of a real person need their consent.
 
 ## Long text and cut-off takes
@@ -103,8 +111,10 @@ speech tts irodori-tts-mf --add-voice echan=echan-irodori.voice.gguf --voice ech
   reference voice, 3 of 33 one-sentence requests came back empty, and another seed fixed 7 of 8
   retries.
 - Irodori: speech.cpp already speaks one sentence per request. It refuses a request predicted
-  past 30 s; MF may slur words past about 100 characters of one sentence; a very short last
-  sentence (「かわいいなぁ。」) can still drift slightly from the voice file.
+  past 30 s; MF may slur words past about 100 characters of one sentence; a very short whispered
+  sentence (around 10 characters, such as 「かわいいなぁ。」 or 「よしよし、えらいえらい。」) can
+  drift from the voice file or append a short hallucinated tail word (combine into a ~15+ character
+  sentence or check with ASR).
 - Check every take and retry up to twice with another seed when it is under 0.3 s or runs above
   8 characters per second (complete takes ran 2–5; whispers slowest). A long silence can hide a
   cut: `speech asr qwen3-asr-0.6b out.wav` shows what was said.
@@ -113,15 +123,18 @@ speech tts irodori-tts-mf --add-voice echan=echan-irodori.voice.gguf --voice ech
 
 ```bash
 speech serve irodori-tts-mf --port 8199 --add-voice echan=echan-irodori.voice.gguf
-curl -sN http://127.0.0.1:8199/v1/audio/speech -H 'Content-Type: application/json' \
+curl -fsSN http://127.0.0.1:8199/v1/audio/speech -H 'Content-Type: application/json' \
   -d '{"input":"👂ねえ、少しだけ休憩しよ？","voice":"echan","response_format":"pcm"}' |
   ffplay -loglevel error -nodisp -autoexit -f s16le -ar 48000 -ac 1 -i -
 ```
 
 - The rate is in `X-Sample-Rate`: 48000 for Irodori, 44100 for Drama.
-- Members: `input`, `voice` (`none` or an added voice), `response_format` `wav` (default) or
-  `pcm`, `stream_format` `sse` (with `pcm`), `instructions` (Irodori), and model options by name
-  (`seed`, `steps`, `temperature`, …; `speech info <model>` lists them). Others are refused (400).
+- Members: `input`, `voice` (`none` or an added voice), `model` (optional), `response_format`
+  `wav` (default) or `pcm`, `stream_format` `sse` (with `pcm`), `instructions` (Irodori), and model
+  options by name (`seed`, `steps`, `temperature`, …; `speech info <model>` lists them). Others are
+  refused (400).
+- On Windows PowerShell 5.1, write the JSON as UTF-8 without BOM and pass it with
+  `curl.exe --data-binary @req.json` (inline single-quoted JSON breaks quoting and encoding).
 - `wav` responses carry `X-Speech-Stop` (`complete`, `max_seconds`, `model_limit`).
 - One request at a time per model. It listens on 127.0.0.1 with no auth or TLS: never pass
   `--host` with another address or `--cors-origin '*'`; use `ssh -L 8199:127.0.0.1:8199 host`.

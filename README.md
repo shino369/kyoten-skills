@@ -25,8 +25,8 @@ kyoten plugin add --url shino369/kyoten-skills --skill transparent-background
 pnpm plugin add --url shino369/kyoten-skills --skill game-image-extraction psd-flats-cleanup
 pnpm plugin add --url shino369/kyoten-skills --skill live2d-from-image japanese-tts
 
-kyoten plugin list --skill                      # what is installed
-kyoten plugin remove --skill japanese-tts           # undoable: moved to tasks/.trash/ for 7 days
+kyoten plugin list --skill                 # what is installed
+kyoten plugin remove --skill japanese-tts  # undoable: moved to tasks/.trash/ for 7 days
 ```
 
 ### Other workspaces (skills.sh)

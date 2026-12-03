@@ -16,10 +16,11 @@ mkdir -p ~/Models/drama-3-japanese && cd ~/Models/drama-3-japanese
 B=https://huggingface.co/StudioYebisu-ship-it/Drama-3-Japanese-speech-cpp-gguf/resolve/main
 curl -fL -C - --retry 5 -O "$B/Drama-35B-A3B-Japanese-v3-Q4_K.gguf" \
   -O "$B/Drama-35B-A3B-Japanese-v3-Q4_K.gguf.json" -O "$B/SHA256SUMS.txt" -O "$B/LICENSE"
-grep -E 'Q4_K\.gguf(\.json)?$' SHA256SUMS.txt | shasum -a 256 -c -
+grep -E 'Q4_K\.gguf(\.json)?$' SHA256SUMS.txt | shasum -a 256 -c -   # Linux: sha256sum -c -
 ```
 
-Windows: `Get-FileHash -Algorithm SHA256 <file>` against `SHA256SUMS.txt`. The sums come from the
+Windows: `Get-FileHash -Algorithm SHA256 <file>` (or `certutil -hashfile <file> SHA256` if
+`Get-FileHash` is unavailable in the shell) against `SHA256SUMS.txt`. The sums come from the
 same repository: they catch broken downloads, not a tampered repository. `Q4_K` needs about
 21 GiB of GPU or unified memory (Macs with 32 GB+, GPUs with 24 GB+ free); the `Q5_K` file needs
 about 27 GiB.
@@ -44,21 +45,23 @@ first audio), later ones reuse them (about 0.3 s); keep references short (10–1
 
 ## Smaller machines: small-IQ3_XXS
 
-`Drama-35B-A3B-Japanese-v3-small-IQ3_XXS.gguf` (9.8 GB, sums in `SMALL_SHA256SUMS.txt`) is a
-different model: 36 of 40 layers keep 100 of 256 experts, distilled, then 3-bit. It uses 9.5 GiB
-at the same speed as `Q4_K` but cut off more takes in the benchmark (3 vs 1 of 15). Prefer `Q4_K`
-when it fits.
+`Drama-35B-A3B-Japanese-v3-small-IQ3_XXS.gguf` (9.8 GB, sums in `SMALL_SHA256SUMS.txt`; also keep
+`Drama-35B-A3B-Japanese-v3-small-IQ3_XXS.gguf.json` beside it, though it is not listed in
+`SMALL_SHA256SUMS.txt`) is a different model: 36 of 40 layers keep 100 of 256 experts, distilled,
+then 3-bit. It uses 9.5 GiB at the same speed as `Q4_K` but cut off more takes in the benchmark
+(3 vs 1 of 15). Prefer `Q4_K` when it fits.
 
 Official speech.cpp refuses it (`general.file_type ... is 23`). `drama3-small-speechcpp.patch`
-from the same repository (MIT; adds IQ3_XXS, per-layer expert counts, and an opt-in pause clamp)
-applies to v0.11.4. Read the patch, then build (CMake 3.20+, a C++17 compiler):
+from the same repository (see `LICENSE-SPEECH-CPP` and `NOTICE`; adds IQ3_XXS, per-layer expert
+counts, and an opt-in pause clamp) applies to v0.11.4. Read the patch, then build (CMake 3.20+,
+a C++17 compiler):
 
 ```bash
 git clone --depth 1 --branch v0.11.4 https://github.com/nyosegawa/speech.cpp && cd speech.cpp
 git submodule update --init --recursive --depth 1
 git apply /path/to/drama3-small-speechcpp.patch
-cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j --target speech-cli
-./build/speech --version     # use this binary for the IQ3 file only
+cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release -j --target speech-cli
+./build/speech --version     # Windows (MSVC): .\build\Release\speech.exe --version; IQ3 file only
 ```
 
 Linux/Windows GPUs: add `-DGGML_VULKAN=ON` (needs the Vulkan SDK). The repository's

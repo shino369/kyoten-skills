@@ -38,8 +38,9 @@ little. `speech info <name>` lists options and ranges.
   | 📞    | over the phone        | 📢    | echo, reverb       | 🎵    | humming           |
   | 🤧    | cough, sniffle        | 🥤    | gulp               | 📖    | narration         |
 
-  speech.cpp keeps the official runtime's 56 allowed emoji and removes others; their meanings are
-  in upstream's `EMOJI_ANNOTATIONS.md`.
+  speech.cpp keeps the official runtime's 56 allowed emoji and removes others; descriptions for 45
+  of them are in upstream's
+  [`EMOJI_ANNOTATIONS.md`](https://huggingface.co/Aratako/Irodori-TTS-v4.1-Small/blob/main/EMOJI_ANNOTATIONS.md).
 
 ## Options and limits
 
