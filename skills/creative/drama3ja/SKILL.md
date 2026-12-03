@@ -12,19 +12,16 @@ CUDA), using the `Q4_K` GGUF from
 [StudioYebisu-ship-it/Drama-3-Japanese-speech-cpp-gguf](https://huggingface.co/StudioYebisu-ship-it/Drama-3-Japanese-speech-cpp-gguf).
 Output is 16-bit mono at 44.1 kHz.
 
-**License (Fish Audio Community License 1.0):** free for personal and research use; commercial use
-only while annual revenue is under USD 500,000; never offer it to others as a TTS, voice, or
-cloning service. Never clone a real person's voice without their consent. Keep the weights out of
-any repository.
+License: [Fish Audio Community License 1.0](https://huggingface.co/Aratako/Drama-3-Japanese/blob/main/LICENSE).
 
 ## Requirements
 
-| Machine                                    | Works?                                       | Measured (speech.cpp, `Q4_K`)                       |
-| ------------------------------------------ | -------------------------------------------- | --------------------------------------------------- |
-| Apple Silicon, 32 GB+ unified memory       | Yes, Metal                                   | M4 Pro 48 GB: first audio 0.36–0.55 s, RTFx 1.1–1.2 |
-| Windows or Linux GPU with 24 GB+ free VRAM | Yes, Vulkan                                  | RTX 5090 (base Drama 3): 0.14 s, RTFx 2.6           |
-| Smaller GPU                                | Slow: experts that do not fit run on the CPU | RTX 2080 8 GB: RTFx 0.55                            |
-| CPU only                                   | Too slow for real time                       | RTFx about 0.23                                     |
+| Machine                                    | Works?                                       | Measured, `Q4_K`                                                                 |
+| ------------------------------------------ | -------------------------------------------- | -------------------------------------------------------------------------------- |
+| Apple Silicon, 32 GB+ unified memory       | Yes, Metal                                   | M4 Pro 48 GB: first audio 0.36–0.55 s, RTFx 1.1–1.2 (own run, speech.cpp 0.11.4) |
+| Windows or Linux GPU with 24 GB+ free VRAM | Yes, Vulkan                                  | RTX 5090 (base Drama 3, speech.cpp docs): 0.14 s, RTFx 2.6                       |
+| Smaller GPU                                | Slow: experts that do not fit run on the CPU | RTX 2080 8 GB (speech.cpp docs): RTFx 0.55                                       |
+| CPU only                                   | Too slow for real time                       | RTFx about 0.23 (model card)                                                     |
 
 RTFx is audio seconds per second of compute; above 1 streams without gaps. The model holds about
 21 GiB while loaded. Disk: 22.4 GB.
@@ -36,14 +33,24 @@ RTFx is audio seconds per second of compute; above 1 streams without gaps. The m
    `--no-modify-path` leaves shell startup files alone (then call `~/.local/bin/speech`).
 
    ```bash
-   curl -fsSL -o /tmp/speech-install.sh https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.sh
-   less /tmp/speech-install.sh
-   sh /tmp/speech-install.sh --no-modify-path
+   f=$(mktemp) && curl -fsSL -o "$f" https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.sh
+   less "$f"                       # read it before running
+   sh "$f" --no-modify-path
    ~/.local/bin/speech --version && ~/.local/bin/speech devices
    ```
 
-   Windows: the same with `install.ps1` from the same folder in PowerShell; the Windows release is
-   the Vulkan build, which is the one to use (see Pitfalls).
+   Windows (PowerShell): download, read, then run, instead of the README's `irm … | iex`. The
+   Windows release is the Vulkan build.
+
+   ```powershell
+   $f = Join-Path $env:TEMP "speech-install-$(Get-Random).ps1"
+   Invoke-WebRequest https://raw.githubusercontent.com/nyosegawa/speech.cpp/main/install.ps1 -OutFile $f
+   Get-Content $f                  # read it before running
+   powershell -ExecutionPolicy Bypass -File $f
+   ```
+
+   Use speech.cpp 0.11.3 or later: it keeps the FFN activations of fine-tunes such as this one in
+   float32 range on Metal and Vulkan (older versions stop with non-finite logits).
 
 2. **Download the model** into a folder outside any repository, keep the `.gguf.json` sidecar
    beside the `.gguf` (speech.cpp needs it), and check both against the published sums:
@@ -53,10 +60,12 @@ RTFx is audio seconds per second of compute; above 1 streams without gaps. The m
    B=https://huggingface.co/StudioYebisu-ship-it/Drama-3-Japanese-speech-cpp-gguf/resolve/main
    curl -fL -C - --retry 5 -O "$B/Drama-35B-A3B-Japanese-v3-Q4_K.gguf" \
      -O "$B/Drama-35B-A3B-Japanese-v3-Q4_K.gguf.json" -O "$B/SHA256SUMS.txt" -O "$B/LICENSE"
-   grep 'Q4_K.gguf' SHA256SUMS.txt | shasum -a 256 -c -
+   grep -E 'Q4_K\.gguf(\.json)?$' SHA256SUMS.txt | shasum -a 256 -c -
    ```
 
-   Windows: `Get-FileHash -Algorithm SHA256 <file>` and compare with `SHA256SUMS.txt`.
+   Windows: `Get-FileHash -Algorithm SHA256 <file>` and compare with `SHA256SUMS.txt`. The sums
+   come from the same repository, so this catches corrupt or truncated downloads, not a
+   tampered repository.
 
 Below, `M` is the full path of the `.gguf` and `speech` is the installed binary.
 
@@ -84,6 +93,7 @@ Do this whenever several clips must sound like the same character.
 
 1. Make takes of one neutral 10–15 s line with the caption, seeds 1–6:
    `for s in 1 2 3 4 5 6; do speech tts "$M" --voice none --seed $s -o take-$s.wav "[caption]<line>"; done`
+   (keep the text quoted; a text that starts with `-` goes after `--`).
 2. Let the user listen and pick one.
 3. Build the voice from that take and **the exact words it speaks** (no caption, no tags):
 
@@ -117,7 +127,7 @@ came out complete. So:
 speech serve "$M" --port 8199 --add-voice echan=echan.voice.gguf    # ready in seconds once cached
 curl -sN http://127.0.0.1:8199/v1/audio/speech -H 'Content-Type: application/json' \
   -d '{"input":"[囁き]ねえ、少しだけ休憩しよ？","voice":"echan","response_format":"pcm"}' |
-  ffplay -loglevel error -nodisp -autoexit -f s16le -ar 44100 -ch_layout mono -i -
+  ffplay -loglevel error -nodisp -autoexit -f s16le -ar 44100 -ac 1 -i -
 ```
 
 - `POST /v1/audio/speech` (OpenAI style). Members: `input`, `voice` (required: `none` or an added
@@ -127,22 +137,38 @@ curl -sN http://127.0.0.1:8199/v1/audio/speech -H 'Content-Type: application/jso
 - `pcm` streams as it is made: first audio after 4 frames (0.19 s of speech). `wav` returns the
   whole file with `X-Speech-Stop` (`complete`, `max_seconds`, `model_limit`).
 - One request at a time per model; later requests wait. A disconnecting client stops its request.
-- It listens on 127.0.0.1 without authentication. Never bind it to another address; use an SSH
-  tunnel (`ssh -L 8199:127.0.0.1:8199 host`) to reach another machine's server.
+- It listens on 127.0.0.1 with no authentication and no TLS. Never pass `--host` with another
+  address or `--cors-origin '*'`; reach another machine's server through an SSH tunnel
+  (`ssh -L 8199:127.0.0.1:8199 host`).
 - Other players: build a WAV with `ffmpeg -f s16le -ar 44100 -ac 1 -i in.pcm out.wav`.
+
+## Smaller machines: the `small-IQ3_XXS` file
+
+For GPUs of 12–16 GB or Macs with 16–24 GB, the same repository has
+`Drama-35B-A3B-Japanese-v3-small-IQ3_XXS.gguf` (9.8 GB, sums in `SMALL_SHA256SUMS.txt`). It is a
+different model: 36 of 40 layers keep 100 of 256 experts, distilled, then 3-bit. Measured on an
+M4 Pro against `Q4_K` (5 prompts × 3 seeds): 9.5 GiB instead of 21.1 GiB, the same speed, but 3 of
+15 takes cut off after the first phrase (`Q4_K`: 1 of 15). Prefer `Q4_K` when it fits.
+
+Official speech.cpp refuses it (`general.file_type ... is 23`). It needs
+`drama3-small-speechcpp.patch` from that repository (MIT; adds IQ3_XXS, per-layer expert counts,
+and an opt-in pause clamp; it applies to v0.11.4). Read the patch, then build:
+
+```bash
+git clone --depth 1 --branch v0.11.4 https://github.com/nyosegawa/speech.cpp && cd speech.cpp
+git submodule update --init --recursive --depth 1
+git apply /path/to/drama3-small-speechcpp.patch
+cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j --target speech-cli
+./build/speech --version     # use this binary for the IQ3 file only
+```
 
 ## Pitfalls
 
-| Symptom                                        | Cause and fix                                                                                                                                         |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not finite numbers` assertion on NVIDIA       | `Q4_K`/`Q5_K` overflow FP16 in ggml-cuda. Use the Vulkan build (the official Linux/Windows release), Metal, or CPU, never a CUDA build of speech.cpp. |
-| Text missing, stops mid-sentence, long silence | Known Drama behavior, worse in long requests. Shorten requests (above); retry with another seed; check with `speech asr qwen3-asr-0.6b out.wav`.      |
-| Voice changes between clips                    | `--voice none` picks a new voice per request. Make a voice file.                                                                                      |
-| A tag is read aloud                            | Not in the tag list, or written with other brackets. Use `[` `]` and a listed tag.                                                                    |
-| `speech voice` output sounds off               | The transcript does not match the recording, or it includes the caption or tags. Give the exact spoken words.                                         |
-| Very slow, log says experts run on the CPU     | Not enough free GPU memory for all 40 expert layers. Close other GPU apps or use a bigger GPU; Q5_K needs about 27 GiB.                               |
-| `IQ3_XXS` file from the same repository        | Needs a third-party patch to speech.cpp and a source build, and has no published quality numbers. Prefer `Q4_K`; read the patch before applying it.   |
-
-The StudioYebisu card says "based on fishaudio/s2-pro" and "non-commercial only"; upstream
-([Aratako/Drama-3-Japanese](https://huggingface.co/Aratako/Drama-3-Japanese)) is based on
-`fishaudio/drama-3` and its LICENSE file is the Fish Audio Community License above. Trust upstream.
+| Symptom                                        | Cause and fix                                                                                                                                                                                                                                                                                       |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not finite` logits or assertion               | speech.cpp before 0.11.3 overflows FP16 on this fine-tune: update. A self-built CUDA speech.cpp is untested here; use the official Vulkan, Metal, or CPU build. Still failing on Vulkan: the model card sets `GGML_VK_DISABLE_F16=1 GGML_VK_DISABLE_COOPMAT=1 GGML_VK_DISABLE_COOPMAT2=1`.          |
+| Text missing, stops mid-sentence, long silence | Known Drama behavior, worse in long requests and with IQ3. Shorten requests (above); complete takes ran 2–5 characters per second (whispers slowest), so a take above about 8 dropped text: retry with another seed. A long silence can hide a cut; check with `speech asr qwen3-asr-0.6b out.wav`. |
+| Voice changes between clips                    | `--voice none` picks a new voice per request. Make a voice file.                                                                                                                                                                                                                                    |
+| A tag is read aloud                            | Not in the tag list, or written with other brackets. Use `[` `]` and a listed tag.                                                                                                                                                                                                                  |
+| `speech voice` output sounds off               | The transcript does not match the recording, or it includes the caption or tags. Give the exact spoken words.                                                                                                                                                                                       |
+| Very slow, log says experts run on the CPU     | Not enough free GPU memory for all 40 expert layers. Close other GPU apps or use a bigger GPU; Q5_K needs about 27 GiB.                                                                                                                                                                             |
