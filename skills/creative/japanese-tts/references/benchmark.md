@@ -24,6 +24,8 @@ prompts (cheerful, whispered ASMR, teasing, sleepy, one 76-character paragraph),
   folded to hiragana) found in a Qwen3-ASR 0.6B transcript. Kanji/kana spelling differences cap
   some short lines near 0.8 for every model, so read it as completeness, not accuracy. A take
   under 0.6 stopped early or lost a sentence.
+- Irodori runs here used `--voice none`, so each sentence (2–3 requests per prompt) could draw a
+  different voice; use a voice file for real use (see irodori.md).
 - Not measured: expressiveness. In a listening test (one listener), Drama was preferred for cute and
   whispered voices.
 

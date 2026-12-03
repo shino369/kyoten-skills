@@ -53,10 +53,24 @@ little. `speech info <name>` lists options and ranges.
 
 ## Voice files
 
+Always use one for text of more than one sentence: each sentence is its own request, and with
+`--voice none` each draws a new voice (measured: pitch dropped from about 450–560 Hz to 290–380 Hz
+at the second request of a sleepy and a whispered line; with a voice file it stayed within about
+270–360 Hz).
+
 `speech voice irodori-tts-mf ref1.wav ref2.wav … name.voice.gguf` (no transcript; up to 120 s in
 total; brought to -16 LUFS unless `--lufs` or `--keep-loudness`). About 30 s of clean reference
 gives most of the similarity gain upstream measured. A `.speaker.safetensors` from official
 Speaker Inversion training converts with `speech voice <model.gguf> x.speaker.safetensors out.voice.gguf`.
+
+## Phones and other small devices
+
+At about 2 GB (0.9–1.2 GB as `q4_k`/`q8_0`), Irodori fits devices Drama cannot. speech.cpp has a
+WebAssembly build of its library ([browser docs](https://github.com/nyosegawa/speech.cpp/blob/main/docs/browser.md)).
+A community ONNX int8 export of v4.1-Small-MF made a 4.9 s sentence in 8.2 s on a phone CPU
+(Galaxy Z Fold6, 1.3 GB peak):
+[Ryoppi/Irodori-TTS-v4.1-Small-MF-ONNX-int8](https://huggingface.co/Ryoppi/Irodori-TTS-v4.1-Small-MF-ONNX-int8)
+(its fast decoder is app-locked; the rest is usable).
 
 ## Outside speech.cpp
 
