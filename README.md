@@ -1,11 +1,13 @@
 # kyoten-skills
 
-Reusable [Agent Skills](https://skills.sh) originally built for the
-`claude-code-personal-workspace` / `kyoten` workspace — organized by category under `skills/`:
+Reusable [Agent Skills](https://skills.sh) and [`kyoten plugin`](https://github.com/shino369/kyoten/blob/main/docs/plugins.md)
+hooks originally built for the `claude-code-personal-workspace` / `kyoten` workspace — organized
+under `skills/` and `hooks/`:
 
 - `skills/dependencies/` — pnpm dependency and security maintenance (included in `kyoten` by default)
 - `skills/translation/` — EN ↔ JA ↔ zh-TW trilingual translation (included in `kyoten` by default)
 - `skills/creative/` — image cutout/recolouring, Unity/KiriKiri game image extraction, PSD flat-colour cleanup, image-to-Live2D rigging, and local Japanese TTS (opt-in)
+- `hooks/` — opt-in lifecycle hook plugins for `kyoten plugin` (e.g. `kyoten-voice` Japanese speech Stop hook)
 
 ## Install
 
@@ -71,6 +73,14 @@ Not installed by default during `kyoten` initialization; install individually wh
 | [`psd-flats-cleanup`](skills/creative/psd-flats-cleanup/SKILL.md)           | Clean up rough flats in a layered PSD so the paint follows the lineart; writes an editable PSD copy and a review PNG. By [staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper)).  | `uv` (Python 3.12 + `psd-tools`, Pillow, NumPy, SciPy)                     |
 | [`live2d-from-image`](skills/creative/live2d-from-image/SKILL.md)           | Turn illustrations or sprite parts into Live2D Cubism v5 models (`.moc3`, VTS, WebGL, GIF) via See-through + PSD2Live.                                                                                                             | `uv` (Python 3.12 + Pillow, NumPy, SciPy, `psd-tools`), PSD2Live, Node 24+ |
 | [`japanese-tts`](skills/creative/japanese-tts/SKILL.md)                     | Local Japanese TTS on speech.cpp with Drama-3-Japanese (most expressive: anime voices, whispered ASMR) or Irodori-TTS (fast, small, MIT): model choice with benchmarks, captions, tags/emoji, fixed voice files, streaming server. | `speech.cpp` (Metal / Vulkan / CPU), 2–22 GB of models, optional `ffmpeg`  |
+
+## Available Hooks (`hooks/`) — Opt-in
+
+Install with `kyoten plugin add --url shino369/kyoten-skills --hook <name>`:
+
+| Hook                                           | Description                                                                                                                                                                                                                                                                                                                                                                                                                                        | Runtime                                                                                      |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [`kyoten-voice`](hooks/kyoten-voice/README.md) | Stop-hook plugin that speaks the agent's final Japanese reply aloud with Drama-3-Japanese, custom sample-voice import (`voice.js import`), automatic emotion tagging (TypeSafe Jev / agent / `agy` / local / rules), ASR take verification, long-reply summaries, optional progress notes, and a `"jev": false` mode that rewrites every line with Haiku / Luna / Hydrogen. Manage it with `kyoten plugin run kyoten-voice on\|off\|status\|test`. | `speech.cpp` (Metal / Vulkan), Drama-3-Japanese `Q4_K` (~22 GB), `ffmpeg`/`ffplay`, Node 24+ |
 
 ## Development & Verification
 

@@ -1,0 +1,1098 @@
+import path from 'node:path';
+import { describe, expect, test, vi } from 'vitest';
+import { loadConfig } from '../config.js';
+import {
+  claimGeneration,
+  isCurrentGeneration,
+  isOurProcess,
+  stopRecorded,
+  windowsCommandLines,
+} from '../proc.js';
+import {
+  heardAll,
+  heardCoverage,
+  lazyPlayer,
+  looksCut,
+  packPart,
+  playerArgs,
+  polishPcm,
+  shouldUseSpoken,
+  speakAll,
+  speakParts,
+  synthesize,
+} from '../say.js';
+
+describe('loadConfig', () => {
+  test('should merge config.json over the defaults and expand ~ and relative paths', () => {
+    const read = vi.fn(() =>
+      JSON.stringify({
+        port: 9000,
+        model: '~/m.gguf',
+        style: { tagger: 'agent' },
+      })
+    );
+    const config = loadConfig('/plug', read, '/home/me');
+    expect(config.port).toBe(9000);
+    expect(config.model).toBe(path.join('/home/me', 'm.gguf'));
+    expect(config.voiceFile).toBe(
+      path.join('/plug', 'voices/echan.voice.gguf')
+    );
+    expect(config.style?.tagger).toBe('agent');
+    expect(config.style?.default).toBe('[甘えるように]');
+    expect(config.maxChars).toBe(600);
+    expect(config.chunkChars).toBe(50);
+    expect(config.leadMs).toBe(400);
+    expect(config.gapMs).toBe(500);
+    expect(config.fadeMs).toBe(12);
+    expect(config.synthTimeoutMs).toBe(45000);
+    expect(config.jev).toBe(true);
+    expect(config.packChars).toBe(45);
+    expect(config.firstChunkChars).toBe(35);
+    expect(config.asr).toBe('qwen3-asr-0.6b');
+    expect(config.asrTimeoutMs).toBe(3000);
+    expect(config.asrMinCoverage).toBe(0.65);
+    expect(config.tagger.agy.model).toBe('gemini-4-hydrogen-low');
+  });
+
+  test('should merge spoken settings over their defaults', () => {
+    const read = vi.fn(() =>
+      JSON.stringify({ speak: 'chunks', spoken: { minChars: 300 } })
+    );
+    const config = loadConfig('/plug', read, '/home/me');
+    expect(config.speak).toBe('chunks');
+    expect(config.spoken).toEqual({
+      writer: 'agent',
+      minChars: 300,
+      maxChars: 200,
+      chunkChars: 200,
+      inputChars: 6000,
+      timeoutMs: 20000,
+    });
+  });
+
+  test('should default to the one-call summary', () => {
+    expect(
+      loadConfig(
+        '/plug',
+        vi.fn(() => '{}'),
+        '/home/me'
+      ).speak
+    ).toBe('summary');
+  });
+
+  test('should use the defaults when config.json is missing', () => {
+    const read = vi.fn(() => {
+      throw Object.assign(new Error('nope'), { code: 'ENOENT' });
+    });
+    expect(loadConfig('/plug', read, '/home/me').port).toBe(8199);
+  });
+
+  test('should keep style null when config turns tags off', () => {
+    const read = vi.fn(() => JSON.stringify({ style: null }));
+    expect(loadConfig('/plug', read, '/home/me').style).toBeNull();
+  });
+
+  test('should accept boolean or object progress config', () => {
+    expect(
+      loadConfig(
+        '/plug',
+        vi.fn(() => JSON.stringify({ progress: true })),
+        '/home/me'
+      ).progress
+    ).toEqual({
+      enabled: true,
+      cooldownMs: 4000,
+      skipWhilePlaying: true,
+      maxChars: 140,
+    });
+    expect(
+      loadConfig(
+        '/plug',
+        vi.fn(() =>
+          JSON.stringify({ progress: { enabled: true, cooldownMs: 2500 } })
+        ),
+        '/home/me'
+      ).progress
+    ).toEqual({
+      enabled: true,
+      cooldownMs: 2500,
+      skipWhilePlaying: true,
+      maxChars: 140,
+    });
+  });
+
+  test('should disable Jev and switch the default tagger to agent when jev is false', () => {
+    const cfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ jev: false })),
+      '/home/me'
+    );
+    expect(cfg.jev).toBe(false);
+    expect(cfg.style?.tagger).toBe('agent');
+    expect(cfg.spoken.writer).toBe('agent');
+
+    const explicit = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ jev: false, style: { tagger: 'rules' } })),
+      '/home/me'
+    );
+    expect(explicit.style?.tagger).toBe('rules');
+  });
+});
+
+describe('loadConfig on Windows', () => {
+  test('should default speech to the install.ps1 location', () => {
+    const read = vi.fn(() => '{}');
+    const config = loadConfig('C:/k/plug', read, 'C:/Users/me', 'win32');
+    expect(config.speech.replaceAll('\\', '/')).toBe(
+      'C:/Users/me/AppData/Local/Programs/speech.cpp/current/speech.exe'
+    );
+  });
+});
+
+describe('isOurProcess', () => {
+  test('should match the command line on macOS and Linux', () => {
+    const spawn = vi.fn(() => ({
+      status: 0,
+      stdout: '/usr/bin/node /x/say.js job.json\n',
+    }));
+    expect(isOurProcess(12, ['say.js'], 'darwin', spawn)).toBe(true);
+    expect(spawn).toHaveBeenCalledWith(
+      'ps',
+      ['-o', 'command=', '-p', '12'],
+      expect.anything()
+    );
+  });
+
+  test('should reject an unrelated process', () => {
+    const spawn = vi.fn(() => ({
+      status: 0,
+      stdout: '/usr/bin/vim notes.txt\n',
+    }));
+    expect(isOurProcess(12, ['say.js'], 'darwin', spawn)).toBe(false);
+  });
+
+  test('should match the command line on Windows, where say.js runs as node.exe', () => {
+    const spawn = vi.fn(() => ({
+      status: 0,
+      stdout:
+        '"C:\\Program Files\\nodejs\\node.exe" C:\\k\\say.js job.json\r\n',
+    }));
+    expect(isOurProcess(12, ['say.js'], 'win32', spawn)).toBe(true);
+    expect(spawn).toHaveBeenCalledWith(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "(Get-CimInstance Win32_Process -Filter 'ProcessId=12').CommandLine",
+      ],
+      expect.anything()
+    );
+  });
+
+  test('should reject a pid that is gone on Windows', () => {
+    const spawn = vi.fn(() => ({ status: 0, stdout: '' }));
+    expect(isOurProcess(12, ['ffplay'], 'win32', spawn)).toBe(false);
+  });
+
+  test('should reject a pid that is not a positive integer', () => {
+    expect(isOurProcess(-1, ['say.js'], 'darwin', vi.fn())).toBe(false);
+  });
+});
+
+describe('stopRecorded', () => {
+  test('should kill only recorded pids that are still ours, then remove the file', () => {
+    const fs = {
+      readFileSync: vi.fn(() => JSON.stringify({ pid: 10, player: 11 })),
+      rmSync: vi.fn(),
+    };
+    const kill = vi.fn();
+    const ours = vi.fn((pid) => pid === 10);
+    stopRecorded(
+      '/s/say.pid',
+      { say: ['say.js'], player: ['ffplay'] },
+      { fs, kill, ours }
+    );
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(kill).toHaveBeenCalledWith(10);
+    expect(fs.rmSync).toHaveBeenCalledWith('/s/say.pid', { force: true });
+  });
+
+  test('should do nothing without a pid file', () => {
+    const fs = {
+      readFileSync: vi.fn(() => {
+        throw new Error('ENOENT');
+      }),
+      rmSync: vi.fn(),
+    };
+    const kill = vi.fn();
+    stopRecorded(
+      '/s/say.pid',
+      { say: ['say.js'] },
+      { fs, kill, ours: () => true }
+    );
+    expect(kill).not.toHaveBeenCalled();
+  });
+
+  test('should batch-query both Windows PIDs in a single CIM call', () => {
+    const files = {
+      readFileSync: vi.fn(() => JSON.stringify({ pid: 10, player: 11 })),
+      rmSync: vi.fn(),
+    };
+    const spawn = vi.fn(() => ({
+      status: 0,
+      stdout:
+        '10\tnode.exe C:\\k\\say.js job.json\r\n11\tffplay.exe -nodisp -\r\n',
+    }));
+    const kill = vi.fn();
+    stopRecorded(
+      '/s/say.pid',
+      { say: ['say.js'], player: ['ffplay'] },
+      { fs: files, kill, platform: 'win32', spawn }
+    );
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(kill).toHaveBeenCalledTimes(2);
+    expect(kill).toHaveBeenNthCalledWith(1, 11);
+    expect(kill).toHaveBeenNthCalledWith(2, 10);
+  });
+});
+
+describe('generation fencing', () => {
+  test('should mark only the latest claimed generation as current', () => {
+    const store = new Map();
+    const files = {
+      mkdirSync: vi.fn(),
+      writeFileSync: vi.fn((p, data) => store.set(p, String(data))),
+      readFileSync: vi.fn((p) => {
+        if (!store.has(p)) throw new Error('ENOENT');
+        return store.get(p);
+      }),
+    };
+    const g1 = claimGeneration('/state', { fs: files, token: 'gen-1' });
+    expect(isCurrentGeneration('/state', g1, { fs: files })).toBe(true);
+    const g2 = claimGeneration('/state', { fs: files, token: 'gen-2' });
+    expect(isCurrentGeneration('/state', g1, { fs: files })).toBe(false);
+    expect(isCurrentGeneration('/state', g2, { fs: files })).toBe(true);
+  });
+
+  test('windowsCommandLines should parse tab-separated PID and command line rows', () => {
+    const spawn = vi.fn(() => ({
+      status: 0,
+      stdout: '42\t"node.exe" say.js\r\n99\tffplay -i -\r\n',
+    }));
+    const map = windowsCommandLines([42, 99, -1], spawn);
+    expect(map.get(42)).toContain('say.js');
+    expect(map.get(99)).toContain('ffplay');
+    expect(map.size).toBe(2);
+  });
+});
+
+describe('looksCut', () => {
+  test('should flag audio under 0.3 s', () => {
+    expect(looksCut(2 * 44100 * 0.2, 44100, 'あいう')).toBe(true);
+  });
+
+  test('should flag more than 8 characters per second of audio', () => {
+    expect(looksCut(2 * 44100 * 1, 44100, 'あいうえおかきくけこ')).toBe(true);
+  });
+
+  test('should accept a normal take and ignore the tag', () => {
+    expect(looksCut(2 * 44100 * 2, 44100, '[優しく]あいうえおかきくけこ')).toBe(
+      false
+    );
+  });
+
+  test('should not count punctuation, spaces, or brackets', () => {
+    expect(looksCut(2 * 44100 * 0.37, 44100, '[甘えるように]うん。')).toBe(
+      false
+    );
+  });
+
+  test('should count Latin letters at half weight', () => {
+    // 20 kana/kanji + 14 letters = 27 weighted characters in 3.6 s: 7.5 per second
+    expect(
+      looksCut(
+        2 * 44100 * 3.6,
+        44100,
+        '結論は、タグ選びの既定は agent（Haiku / Luna のヘッドレス呼び出し）。'
+      )
+    ).toBe(false);
+  });
+
+  test('should still flag a take that dropped most of a sentence', () => {
+    expect(
+      looksCut(2 * 44100 * 0.84, 44100, '設計書、直しておいたからね。')
+    ).toBe(true);
+  });
+
+  test('should count inline tags of a packed request as no speech', () => {
+    expect(
+      looksCut(
+        2 * 44100 * 2,
+        44100,
+        '[優しく]あいうえお。[得意げに]かきくけこ。'
+      )
+    ).toBe(false);
+  });
+});
+
+describe('playerArgs', () => {
+  test('should play raw mono 16-bit PCM from stdin at the given rate', () => {
+    expect(playerArgs(null, 44100)).toEqual([
+      'ffplay',
+      [
+        '-loglevel',
+        'error',
+        '-nodisp',
+        '-autoexit',
+        '-f',
+        's16le',
+        '-ar',
+        '44100',
+        '-ch_layout',
+        'mono',
+        '-i',
+        '-',
+      ],
+    ]);
+  });
+
+  test('should use config.player with {rate} filled in', () => {
+    expect(playerArgs(['play', '-r', '{rate}', '-'], 22050)).toEqual([
+      'play',
+      ['-r', '22050', '-'],
+    ]);
+  });
+});
+
+/** PCM of `seconds` at 44.1 kHz. @param {number} seconds */
+const pcm = (seconds) => Buffer.alloc(Math.round(2 * 44100 * seconds));
+
+describe('speakAll', () => {
+  test('should tag every request when the tagger answers within firstWaitMs', async () => {
+    const synth = vi.fn(async () => ({ pcm: pcm(2), rate: 44100 }));
+    const play = vi.fn();
+    await speakAll(['えらいね。', '次は？'], {
+      tags: Promise.resolve({ tags: ['[優しく]', '[甘えるように]'] }),
+      fallback: () => '[rules]',
+      firstWaitMs: 1000,
+      synth,
+      play,
+      gapMs: 250,
+      verifyTakes: true,
+    });
+    expect(synth.mock.calls.map((c) => c[0])).toEqual([
+      '[優しく]えらいね。',
+      '[甘えるように]次は？',
+    ]);
+    expect(play).toHaveBeenCalledTimes(4);
+    expect(play.mock.calls[1][0].length).toBe(2 * Math.round(44100 * 0.25));
+  });
+
+  test('should start request 1 with the rules tag when the tagger is late, then use its tags', async () => {
+    /** @type {(v: { tags: string[] }) => void} */
+    let answer = () => {};
+    const tags = new Promise((resolve) => (answer = resolve));
+    const synth = vi.fn(async (input) => {
+      if (input.endsWith('えらいね。'))
+        answer({ tags: ['[優しく]', '[心配そうに]'] });
+      return { pcm: pcm(2), rate: 44100 };
+    });
+    await speakAll(['えらいね。', '失敗したの。'], {
+      tags,
+      fallback: () => '[rules]',
+      firstWaitMs: 10,
+      synth,
+      play: vi.fn(),
+      gapMs: 0,
+      verifyTakes: true,
+    });
+    expect(synth.mock.calls.map((c) => c[0])).toEqual([
+      '[rules]えらいね。',
+      '[心配そうに]失敗したの。',
+    ]);
+  });
+
+  test('should use the rules when the tagger fails', async () => {
+    const synth = vi.fn(async () => ({ pcm: pcm(2), rate: 44100 }));
+    await speakAll(['えらいね。'], {
+      tags: Promise.reject(new Error('down')),
+      fallback: () => '[rules]',
+      firstWaitMs: 1000,
+      synth,
+      play: vi.fn(),
+      gapMs: 0,
+      verifyTakes: true,
+    });
+    expect(synth.mock.calls[0][0]).toBe('[rules]えらいね。');
+  });
+
+  test('should send untagged text when there is no tag', async () => {
+    const synth = vi.fn(async () => ({ pcm: pcm(2), rate: 44100 }));
+    await speakAll(['えらいね。'], {
+      tags: Promise.resolve({ tags: [null] }),
+      fallback: () => null,
+      firstWaitMs: 1000,
+      synth,
+      play: vi.fn(),
+      gapMs: 0,
+      verifyTakes: true,
+    });
+    expect(synth.mock.calls[0][0]).toBe('えらいね。');
+  });
+
+  test('should retry a cut take with another seed at most twice', async () => {
+    const synth = vi
+      .fn()
+      .mockResolvedValueOnce({ pcm: pcm(0.1), rate: 44100 })
+      .mockResolvedValueOnce({ pcm: pcm(0.1), rate: 44100 })
+      .mockResolvedValueOnce({ pcm: pcm(0.1), rate: 44100 });
+    const play = vi.fn();
+    const log = vi.fn();
+    await speakAll(['あいうえおかきくけこ。'], {
+      tags: Promise.resolve({ tags: [null] }),
+      fallback: () => null,
+      firstWaitMs: 0,
+      synth,
+      play,
+      gapMs: 0,
+      verifyTakes: true,
+      log,
+    });
+    expect(synth).toHaveBeenCalledTimes(3);
+    expect(synth.mock.calls[1][1]).toEqual(expect.any(Number));
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/cut/));
+  });
+
+  test('should not retry when verifyTakes is false', async () => {
+    const synth = vi.fn(async () => ({ pcm: pcm(0.1), rate: 44100 }));
+    await speakAll(['あいうえお。'], {
+      tags: Promise.resolve({ tags: [null] }),
+      fallback: () => null,
+      firstWaitMs: 0,
+      synth,
+      play: vi.fn(),
+      gapMs: 0,
+      verifyTakes: false,
+    });
+    expect(synth).toHaveBeenCalledTimes(1);
+  });
+
+  test('should stop when a request fails', async () => {
+    const synth = vi.fn(async () => {
+      throw new Error('engine gone');
+    });
+    await expect(
+      speakAll(['a。', 'b。'], {
+        tags: Promise.resolve({ tags: [null, null] }),
+        fallback: () => null,
+        firstWaitMs: 0,
+        synth,
+        play: vi.fn(),
+        gapMs: 0,
+        verifyTakes: true,
+      })
+    ).rejects.toThrow('engine gone');
+    expect(synth).toHaveBeenCalledTimes(1);
+  });
+
+  test('should pack same-tag sentences only after tags arrive and keep first chunk short', async () => {
+    const synth = vi.fn(async () => ({ pcm: pcm(3), rate: 44100 }));
+    await speakAll(
+      [
+        'おまたせ、おじさん。',
+        'これは別の感情だよ。',
+        'えらいえらい。',
+        'よくがんばったね。',
+      ],
+      {
+        tags: Promise.resolve({
+          tags: ['[甘えるように]', '[からかうように]', '[優しく]', '[優しく]'],
+        }),
+        fallback: () => '[甘えるように]',
+        firstWaitMs: 1000,
+        packChars: 45,
+        chunkChars: 50,
+        firstChunkChars: 20,
+        synth,
+        play: vi.fn(),
+        gapMs: 0,
+        verifyTakes: true,
+      }
+    );
+    expect(synth.mock.calls.map((c) => c[0])).toEqual([
+      '[甘えるように]おまたせ、おじさん。',
+      '[からかうように]これは別の感情だよ。',
+      '[優しく]えらいえらい。よくがんばったね。',
+    ]);
+  });
+
+  test('should abort immediately when superseded by a newer generation', async () => {
+    let alive = true;
+    const synth = vi.fn(async () => {
+      alive = false;
+      return { pcm: pcm(2), rate: 44100 };
+    });
+    const play = vi.fn();
+    await speakAll(['ひとつめ。', 'ふたつめ。'], {
+      tags: Promise.resolve({ tags: ['[甘えるように]', '[甘えるように]'] }),
+      fallback: () => '[甘えるように]',
+      firstWaitMs: 1000,
+      synth,
+      play,
+      gapMs: 0,
+      verifyTakes: false,
+      isAlive: () => alive,
+    });
+    expect(synth).toHaveBeenCalledTimes(1);
+    expect(play).not.toHaveBeenCalled();
+  });
+});
+
+describe('speakParts', () => {
+  test('should play each part once it is written, in order, with the rules tag where none was picked', async () => {
+    /** @type {(v: { requests: string[], tags: (string | null)[] }) => void} */
+    let second = () => {};
+    const synth = vi.fn(async (input) => {
+      if (input.endsWith('ひとつめ。'))
+        second({ requests: ['ふたつめ。'], tags: [null] });
+      return { pcm: pcm(2), rate: 44100 };
+    });
+    const play = vi.fn();
+    await speakParts(
+      [
+        Promise.resolve({ requests: ['ひとつめ。'], tags: ['[得意げに]'] }),
+        new Promise((resolve) => (second = resolve)),
+      ],
+      { fallback: () => '[rules]', synth, play, gapMs: 0, verifyTakes: true }
+    );
+    expect(synth.mock.calls.map((c) => c[0])).toEqual([
+      '[得意げに]ひとつめ。',
+      '[rules]ふたつめ。',
+    ]);
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  test('should retry a cut take like the plain path', async () => {
+    const synth = vi
+      .fn()
+      .mockResolvedValueOnce({ pcm: pcm(0.1), rate: 44100 })
+      .mockResolvedValueOnce({ pcm: pcm(2), rate: 44100 });
+    await speakParts(
+      [Promise.resolve({ requests: ['ちゃんと読んでね。'], tags: [null] })],
+      {
+        fallback: () => null,
+        synth,
+        play: vi.fn(),
+        gapMs: 0,
+        verifyTakes: true,
+      }
+    );
+    expect(synth).toHaveBeenCalledTimes(2);
+    expect(synth.mock.calls[1][1]).toEqual(expect.any(Number));
+  });
+});
+
+describe('lazyPlayer', () => {
+  test('should start the player on the first write and send leadMs of silence before the audio', () => {
+    const writes = [];
+    const start = vi.fn(() => ({ write: (b) => writes.push(b) }));
+    const { play, stop } = lazyPlayer(start, 400);
+    play(pcm(1), 44100);
+    play(pcm(1), 44100);
+    stop();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith(44100);
+    expect(writes.map((b) => b.length)).toEqual([
+      2 * 44100 * 0.4,
+      2 * 44100,
+      2 * 44100,
+    ]);
+    expect(writes[0].every((byte) => byte === 0)).toBe(true);
+  });
+
+  test('should send no lead when leadMs is 0', () => {
+    const writes = [];
+    const { play, stop } = lazyPlayer(
+      () => ({ write: (b) => writes.push(b) }),
+      0
+    );
+    play(pcm(1), 44100);
+    stop();
+    expect(writes).toHaveLength(1);
+  });
+
+  test('should append silence once at the end so the audio device can drain', () => {
+    const write = vi.fn();
+    const { play, finish } = lazyPlayer(() => ({ write }), 0);
+    const ending = pcm(1).fill(1);
+    play(ending, 44100);
+    finish();
+    finish();
+
+    expect(write).toHaveBeenCalledTimes(2);
+    const tail = write.mock.calls[1][0];
+    expect(tail.length).toBe(pcm(0.5).length);
+    expect(tail.every((byte) => byte === 0)).toBe(true);
+  });
+
+  test('should skip the final padding if the player has already closed', () => {
+    const write = vi.fn();
+    const { play, finish, stop } = lazyPlayer(() => ({ write }), 0);
+    play(pcm(1), 44100);
+    stop();
+    finish();
+
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  test('should keep sending silence if the next synthesized take is late', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const write = vi.fn();
+      const { play, stop } = lazyPlayer(() => ({ write }), 0);
+      play(pcm(2).fill(1), 44100);
+      await vi.advanceTimersByTimeAsync(1750);
+      expect(write).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(750);
+      const silence = write.mock.calls.slice(1);
+      expect(silence.length).toBeGreaterThan(0);
+      expect(
+        silence.every(
+          ([bytes]) => bytes.length > 0 && bytes.every((byte) => byte === 0)
+        )
+      ).toBe(true);
+
+      stop();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(write).toHaveBeenCalledTimes(1 + silence.length);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('packPart', () => {
+  test('should join a short request to a neighbour with the same tag or none', () => {
+    const part = {
+      requests: ['うん。', 'かんたんでしょ？', 'あ'.repeat(30) + '。'],
+      tags: ['[優しく]', '[優しく]', null],
+    };
+    expect(packPart(part, 20, 80)).toEqual({
+      requests: [`うん。かんたんでしょ？${'あ'.repeat(30)}。`],
+      tags: ['[優しく]'],
+    });
+  });
+
+  test('should never join requests with different tags, so no take changes tone midway', () => {
+    const part = {
+      requests: ['ありがと。', 'この返事から切り替えたよ。'],
+      tags: ['[からかうように]', '[甘えるように]'],
+    };
+    expect(packPart(part, 20, 80)).toEqual(part);
+  });
+
+  test('should end a sentence with 。 before joining and at the end of a request', () => {
+    const part = {
+      requests: ['おじさん、ありがと', 'うん', 'またね'],
+      tags: [null, null, '[優しく]'],
+    };
+    expect(packPart(part, 20, 80)).toEqual({
+      requests: ['おじさん、ありがと。うん。', 'またね。'],
+      tags: [null, '[優しく]'],
+    });
+  });
+
+  test('should keep a request that already ends in a stop, a comma, or a closing bracket', () => {
+    const part = {
+      requests: ['すごい！', 'それで、', '「完成」'],
+      tags: ['[a]', '[b]', '[c]'],
+    };
+    expect(packPart(part, 20, 80).requests).toEqual([
+      'すごい！',
+      'それで、',
+      '「完成」',
+    ]);
+  });
+
+  test('should keep long requests apart and never pass maxChars', () => {
+    const long = 'い'.repeat(40) + '。';
+    const part = { requests: [long, long, 'うん。'], tags: [null, null, null] };
+    expect(packPart(part, 20, 80)).toEqual({
+      requests: [long, long + 'うん。'],
+      tags: [null, null],
+    });
+  });
+
+  test('should only add the missing stops when packing is off', () => {
+    const part = { requests: ['うん', 'はい。'], tags: [null, null] };
+    expect(packPart(part, 0, 80)).toEqual({
+      requests: ['うん。', 'はい。'],
+      tags: [null, null],
+    });
+  });
+
+  test('should cap only the first packed chunk when firstMaxChars is set', () => {
+    const part = {
+      requests: [
+        'あ'.repeat(18) + '。',
+        'い'.repeat(18) + '。',
+        'う'.repeat(18) + '。',
+      ],
+      tags: ['[甘えるように]', '[甘えるように]', '[甘えるように]'],
+    };
+    expect(packPart(part, 45, 50, 25).requests).toEqual([
+      'あ'.repeat(18) + '。',
+      'い'.repeat(18) + '。' + 'う'.repeat(18) + '。',
+    ]);
+  });
+});
+
+describe('polishPcm', () => {
+  test('should trim excess silence while keeping margin and fade the ends without mutating input', () => {
+    const rate = 1000; // 1 sample per ms for easy math
+    const samples = new Int16Array(400);
+    for (let i = 150; i < 250; i++) samples[i] = 10000;
+    const raw = Buffer.from(samples.buffer);
+    const out = polishPcm(raw, rate, 10);
+    // Speech is [150..249], 30ms margin -> [120..280] = 160 samples = 320 bytes
+    expect(out.length).toBe(320);
+    expect(out.readInt16LE(0)).toBe(0);
+    expect(out.readInt16LE(out.length - 2)).toBe(0);
+    expect(raw.readInt16LE(150 * 2)).toBe(10000);
+  });
+});
+
+describe('heardAll', () => {
+  const sent =
+    '[甘えるように]task check がスクリプトで落ちてたの。整形と型の書き方を直したよ。';
+
+  test('should accept a transcript with every sentence end, in kanji or not', () => {
+    expect(
+      heardAll(
+        sent,
+        'ダスクチェックがスクリプトで落ちてたの、形と型の書き方を治したよ。'
+      )
+    ).toBe(true);
+  });
+
+  test('should reject a transcript that lost the last sentence', () => {
+    expect(
+      heardAll(sent, 'ダスクチェックがスクリプトで落ちてたの。形と型の。')
+    ).toBe(false);
+  });
+
+  test('should reject a transcript that dropped the opening or middle even when the ending matches', () => {
+    expect(
+      heardAll(
+        'コードのテストをぜんぶ確認して、ちゃんと直しておいたよ。',
+        '直しておいたよ'
+      )
+    ).toBe(false);
+    expect(
+      heardCoverage(
+        'コードのテストをぜんぶ確認して、ちゃんと直しておいたよ。',
+        '直しておいたよ'
+      )
+    ).toBeLessThan(0.5);
+  });
+
+  test('should need the sentence ends in order', () => {
+    expect(heardAll('はじめたの。おわったよ。', 'おわったよ。はじめたの')).toBe(
+      false
+    );
+  });
+
+  test('should fold katakana and ignore inline tags', () => {
+    expect(
+      heardAll(
+        '[優しく]がんばったね。[得意げに]すごいでしょ？',
+        'ガンバッタネ、スゴイデショ'
+      )
+    ).toBe(true);
+  });
+
+  test('should skip non-kana endings when overall coverage is intact, and reject when earlier sentences dropped', () => {
+    expect(
+      heardAll(
+        'Q4 K Mで19.4 GB。完成。待ってるね。',
+        'Q4KMで194GB完成待ってるね'
+      )
+    ).toBe(true);
+    expect(heardAll('Q4 K Mで19.4 GB。完成。待ってるね。', '待ってるね')).toBe(
+      false
+    );
+  });
+
+  test('should ignore trailing small kana like っ/ぁ at sentence ends that ASR omits', () => {
+    expect(
+      heardAll(
+        '[甘えるように]必要なら通しテストもう一回流すよっ。',
+        '必要なら通しテストもう一回流すよ。'
+      )
+    ).toBe(true);
+  });
+
+  test('should reject an empty transcript', () => {
+    expect(heardAll('待ってるね。', '')).toBe(false);
+  });
+
+  test('should accept short requests when nothing can be checked', () => {
+    expect(heardAll('完成。', '')).toBe(true);
+  });
+});
+
+describe('speakParts with an ASR check', () => {
+  test('should retry a take whose transcript misses a sentence end, then play the good one', async () => {
+    const synth = vi.fn(async () => ({ pcm: pcm(3), rate: 44100 }));
+    const transcribe = vi
+      .fn()
+      .mockResolvedValueOnce('形と型の。')
+      .mockResolvedValueOnce('形と型の書き方を直したよ。');
+    const play = vi.fn();
+    const log = vi.fn();
+    await speakParts(
+      [
+        Promise.resolve({
+          requests: ['整形と型の書き方を直したよ。'],
+          tags: ['[甘えるように]'],
+        }),
+      ],
+      {
+        fallback: () => null,
+        synth,
+        transcribe,
+        play,
+        gapMs: 0,
+        verifyTakes: true,
+        log,
+      }
+    );
+    expect(synth).toHaveBeenCalledTimes(2);
+    expect(synth.mock.calls[1][1]).toEqual(expect.any(Number));
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('lost words'));
+  });
+
+  test('should play the take when the check gives no answer', async () => {
+    const synth = vi.fn(async () => ({ pcm: pcm(3), rate: 44100 }));
+    await speakParts(
+      [Promise.resolve({ requests: ['直したよ。'], tags: [null] })],
+      {
+        fallback: () => null,
+        synth,
+        transcribe: vi.fn(async () => null),
+        play: vi.fn(),
+        gapMs: 0,
+        verifyTakes: true,
+      }
+    );
+    expect(synth).toHaveBeenCalledTimes(1);
+  });
+
+  test('should evaluate the final retry too and play the best take when all fail', async () => {
+    const goodish = pcm(3).fill(1);
+    const bad = pcm(0.1).fill(2);
+    const synth = vi
+      .fn()
+      .mockResolvedValueOnce({ pcm: goodish, rate: 44100 })
+      .mockResolvedValueOnce({ pcm: bad, rate: 44100 })
+      .mockResolvedValueOnce({ pcm: bad, rate: 44100 });
+    const play = vi.fn();
+    await speakParts(
+      [Promise.resolve({ requests: ['直したよ。'], tags: [null] })],
+      {
+        fallback: () => null,
+        synth,
+        transcribe: vi.fn(async () => '形と型の'),
+        play,
+        gapMs: 0,
+        verifyTakes: true,
+      }
+    );
+    expect(synth).toHaveBeenCalledTimes(3);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(play.mock.calls[0][0]).toBe(goodish);
+  });
+});
+
+describe('speakParts when a joined take loses words', () => {
+  test('should remake it sentence by sentence, keeping the tag, instead of all at once', async () => {
+    const synth = vi.fn(async () => ({ pcm: pcm(3), rate: 44100 }));
+    const transcribe = vi
+      .fn()
+      .mockResolvedValueOnce('できたわよ。')
+      .mockResolvedValueOnce('できたわよ。')
+      .mockResolvedValueOnce('組み込んであるの。');
+    const play = vi.fn();
+    await speakParts(
+      [
+        Promise.resolve({
+          requests: ['できたわよ。組み込んであるの。'],
+          tags: ['[得意げに]'],
+        }),
+      ],
+      {
+        fallback: () => null,
+        synth,
+        transcribe,
+        play,
+        gapMs: 0,
+        verifyTakes: true,
+      }
+    );
+    expect(synth.mock.calls.map((c) => c[0])).toEqual([
+      '[得意げに]できたわよ。組み込んであるの。',
+      '[得意げに]できたわよ。',
+      '[得意げに]組み込んであるの。',
+    ]);
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('synthesize', () => {
+  test('should send JSON with an AbortSignal timeout and return PCM plus sample rate', async () => {
+    const raw = Buffer.from([1, 2, 3, 4]);
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'x-sample-rate': '24000' }),
+      arrayBuffer: async () =>
+        raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength),
+    }));
+    const take = await synthesize(
+      8199,
+      'echan',
+      '[甘えるように]テスト。',
+      42,
+      5000,
+      /** @type {any} */ (fetchImpl)
+    );
+    expect(take).toEqual({ pcm: raw, rate: 24000 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:8199/v1/audio/speech');
+    expect(init.method).toBe('POST');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(JSON.parse(init.body)).toEqual({
+      input: '[甘えるように]テスト。',
+      voice: 'echan',
+      response_format: 'pcm',
+      seed: 42,
+    });
+  });
+
+  test('should omit seed when undefined, default rate to 44100, and throw on HTTP error', async () => {
+    const fetchOk = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      arrayBuffer: async () => new Uint8Array([9, 8]).buffer,
+    }));
+    const take = await synthesize(
+      8199,
+      'echan',
+      'テスト。',
+      undefined,
+      5000,
+      /** @type {any} */ (fetchOk)
+    );
+    expect(take.rate).toBe(44100);
+    expect(JSON.parse(fetchOk.mock.calls[0][1].body)).toEqual({
+      input: 'テスト。',
+      voice: 'echan',
+      response_format: 'pcm',
+    });
+
+    const fetchErr = vi.fn(async () => ({
+      ok: false,
+      status: 503,
+      headers: new Headers(),
+    }));
+    await expect(
+      synthesize(
+        8199,
+        'echan',
+        'テスト。',
+        undefined,
+        5000,
+        /** @type {any} */ (fetchErr)
+      )
+    ).rejects.toThrow('engine HTTP 503');
+  });
+
+  test('should abort when the engine stalls past timeoutMs', async () => {
+    const fetchHang = vi.fn(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () =>
+            reject(init.signal.reason)
+          );
+        })
+    );
+    await expect(
+      synthesize(
+        8199,
+        'echan',
+        'テスト。',
+        undefined,
+        25,
+        /** @type {any} */ (fetchHang)
+      )
+    ).rejects.toThrow();
+  });
+});
+
+describe('shouldUseSpoken', () => {
+  const baseCfg = loadConfig(
+    '/plug',
+    vi.fn(() => '{}'),
+    '/home/me'
+  );
+
+  test('should keep short replies and progress notes on the fast path when jev is true', () => {
+    expect(
+      shouldUseSpoken({ reply: 'テストだよ。' }, ['テストだよ。'], baseCfg)
+    ).toBe(false);
+    expect(
+      shouldUseSpoken(
+        { reply: 'あ'.repeat(250), progress: true },
+        ['あ'.repeat(250)],
+        baseCfg
+      )
+    ).toBe(false);
+    expect(
+      shouldUseSpoken({ reply: 'あ'.repeat(250) }, ['あ'.repeat(250)], baseCfg)
+    ).toBe(true);
+  });
+
+  test('should rewrite short replies and progress notes when jev is false', () => {
+    const offCfg = { ...baseCfg, jev: false };
+    expect(
+      shouldUseSpoken(
+        { reply: 'utils/plugins/hooks.js に cli を追加するよ！' },
+        ['に cli を追加するよ！'],
+        offCfg
+      )
+    ).toBe(true);
+    expect(
+      shouldUseSpoken(
+        { reply: '進捗だよ。', progress: true },
+        ['進捗だよ。'],
+        offCfg
+      )
+    ).toBe(true);
+    expect(
+      shouldUseSpoken({ reply: '進捗だよ。', progress: true }, ['進捗だよ。'], {
+        ...offCfg,
+        speak: 'full',
+      })
+    ).toBe(false);
+    expect(shouldUseSpoken({ progress: true }, ['進捗だよ。'], offCfg)).toBe(
+      false
+    );
+  });
+});

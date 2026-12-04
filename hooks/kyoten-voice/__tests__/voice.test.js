@@ -1,0 +1,408 @@
+import path from 'node:path';
+import { describe, expect, test, vi } from 'vitest';
+import { DEFAULTS } from '../config.js';
+import {
+  applyVoiceConfig,
+  candidateRequests,
+  engineArgs,
+  importArgs,
+  localArgs,
+  parseImportArgs,
+  pickArgs,
+  startEngine,
+  statusLines,
+  stopEngine,
+  wavFile,
+} from '../voice.js';
+
+const config = {
+  ...DEFAULTS,
+  speech: '/bin/speech',
+  model: '/m/drama.gguf',
+  voiceFile: '/plug/voices/echan.voice.gguf',
+  tagger: {
+    ...DEFAULTS.tagger,
+    local: { ...DEFAULTS.tagger.local, model: '/m/qwen.gguf' },
+  },
+};
+
+describe('engineArgs', () => {
+  test('should serve the model and the check ASR on loopback with the voice file when it exists', () => {
+    expect(engineArgs(config, true)).toEqual([
+      '/bin/speech',
+      [
+        'serve',
+        '/m/drama.gguf',
+        'qwen3-asr-0.6b',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '8199',
+        '--add-voice',
+        'echan=/plug/voices/echan.voice.gguf',
+      ],
+    ]);
+  });
+
+  test('should serve no ASR when the check is off', () => {
+    expect(engineArgs({ ...config, asr: null }, true)[1]).toEqual([
+      'serve',
+      '/m/drama.gguf',
+      '--host',
+      '127.0.0.1',
+      '--port',
+      '8199',
+      '--add-voice',
+      'echan=/plug/voices/echan.voice.gguf',
+    ]);
+  });
+
+  test('should serve without a voice before voice.js make', () => {
+    expect(engineArgs(config, false)[1]).not.toContain('--add-voice');
+  });
+});
+
+describe('localArgs', () => {
+  test('should start llama-server on loopback at the port of tagger.local.url', () => {
+    expect(localArgs(config)).toEqual([
+      'llama-server',
+      [
+        '-m',
+        '/m/qwen.gguf',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '8198',
+        '-c',
+        '8192',
+      ],
+    ]);
+  });
+
+  test('should refuse a non-loopback url', () => {
+    const remote = {
+      ...config,
+      tagger: {
+        ...config.tagger,
+        local: { ...config.tagger.local, url: 'http://10.0.0.2:8198' },
+      },
+    };
+    expect(() => localArgs(remote)).toThrow(/loopback/);
+  });
+});
+
+describe('startEngine', () => {
+  test('should do nothing when the engine already answers', async () => {
+    const spawn = vi.fn();
+    const out = await startEngine(config, {
+      up: async () => true,
+      spawn,
+      writePid: vi.fn(),
+      exists: () => true,
+    });
+    expect(out).toMatch(/already up/);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  test('should spawn detached, record the pid, and wait until it answers', async () => {
+    const child = { pid: 4321, unref: vi.fn() };
+    const spawn = vi.fn(() => child);
+    const writePid = vi.fn();
+    let calls = 0;
+    const up = async () => ++calls > 2;
+    const out = await startEngine(config, {
+      up,
+      spawn,
+      writePid,
+      exists: () => true,
+      pollMs: 1,
+      deadlineMs: 1000,
+    });
+    expect(spawn).toHaveBeenCalledWith(
+      '/bin/speech',
+      expect.any(Array),
+      expect.objectContaining({ detached: true })
+    );
+    expect(writePid).toHaveBeenCalledWith('server.pid', 4321);
+    expect(child.unref).toHaveBeenCalled();
+    expect(out).toMatch(/up/);
+  });
+
+  test('should report a timeout when the engine never answers', async () => {
+    const out = await startEngine(config, {
+      up: async () => false,
+      spawn: vi.fn(() => ({ pid: 1, unref() {} })),
+      writePid: vi.fn(),
+      exists: () => true,
+      pollMs: 1,
+      deadlineMs: 5,
+    });
+    expect(out).toMatch(/did not answer/);
+  });
+
+  test('should tell the user to make a voice when the voice file is missing', async () => {
+    const out = await startEngine(config, {
+      up: async () => true,
+      spawn: vi.fn(),
+      writePid: vi.fn(),
+      exists: () => false,
+    });
+    expect(out).toMatch(/voice\.js make/);
+  });
+});
+
+describe('stopEngine', () => {
+  test('should stop playback, then the engine and local tagger only if they are ours', () => {
+    const stop = vi.fn();
+    const claim = vi.fn();
+    stopEngine('/state', { stop, claim });
+    expect(claim).toHaveBeenCalledWith('/state');
+    expect(stop.mock.calls.map((c) => c[0])).toEqual([
+      path.join('/state', 'say.pid'),
+      path.join('/state', 'server.pid'),
+      path.join('/state', 'tagger.pid'),
+    ]);
+    expect(stop.mock.calls[1][1]).toEqual({ say: ['speech'] });
+    expect(stop.mock.calls[2][1]).toEqual({ say: ['llama-server'] });
+  });
+});
+
+describe('statusLines', () => {
+  test('should say which tagger runs and whether a key was found, never the key', () => {
+    const lines = statusLines(config, {
+      up: true,
+      key: 'secret-key',
+      voiceFile: true,
+    }).join('\n');
+    expect(lines).toMatch(/engine: up/);
+    expect(lines).toMatch(/tagger: jev \(key found\)/);
+    expect(lines).not.toContain('secret-key');
+  });
+
+  test('should show the agy model when tagger is agy', () => {
+    const agyConfig = { ...config, style: { ...config.style, tagger: 'agy' } };
+    const lines = statusLines(agyConfig, {
+      up: true,
+      key: null,
+      voiceFile: true,
+    }).join('\n');
+    expect(lines).toMatch(/tagger: agy \(gemini-4-hydrogen-low\)/);
+  });
+
+  test('should show the agent fallback without a key', () => {
+    const lines = statusLines(config, {
+      up: false,
+      key: null,
+      voiceFile: false,
+    }).join('\n');
+    expect(lines).toMatch(/engine: down/);
+    expect(lines).toMatch(/tagger: agent \(jev has no key/);
+    expect(lines).toMatch(/voice file: missing/);
+  });
+
+  test('should show tags off when style is null', () => {
+    expect(
+      statusLines(
+        { ...config, style: null },
+        { up: true, key: null, voiceFile: true }
+      ).join('\n')
+    ).toMatch(/tagger: off/);
+  });
+
+  test('should show jev off and the active spoken writer when jev is false', () => {
+    const offCfg = {
+      ...config,
+      jev: false,
+      style: { ...config.style, tagger: 'agent' },
+      spoken: { writer: 'agent' },
+    };
+    const lines = statusLines(offCfg, {
+      up: true,
+      key: null,
+      voiceFile: true,
+    }).join('\n');
+    expect(lines).toMatch(
+      /tagger: agent \(jev off: all speech rewritten by agent\)/
+    );
+  });
+});
+
+describe('wavFile', () => {
+  test('should wrap 16-bit mono PCM in a 44-byte WAVE header', () => {
+    const wav = wavFile(Buffer.alloc(8), 44100);
+    expect(wav.length).toBe(52);
+    expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
+    expect(wav.readUInt32LE(4)).toBe(44);
+    expect(wav.toString('ascii', 8, 12)).toBe('WAVE');
+    expect(wav.readUInt16LE(22)).toBe(1);
+    expect(wav.readUInt32LE(24)).toBe(44100);
+    expect(wav.readUInt32LE(28)).toBe(88200);
+    expect(wav.readUInt16LE(34)).toBe(16);
+    expect(wav.readUInt32LE(40)).toBe(8);
+  });
+});
+
+describe('candidateRequests', () => {
+  test('should ask for six takes of the line with the caption, no voice, seeds 1 to 6', () => {
+    const out = candidateRequests(config);
+    expect(out).toHaveLength(6);
+    expect(out[0]).toEqual({
+      input: `[${config.make.caption}]${config.make.line}`,
+      voice: 'none',
+      seed: 1,
+      response_format: 'pcm',
+    });
+    expect(out[5].seed).toBe(6);
+  });
+});
+
+describe('pickArgs', () => {
+  test('should build the voice file from the picked take with its transcript', () => {
+    expect(pickArgs(config, 4)).toEqual([
+      '/bin/speech',
+      [
+        'voice',
+        '/m/drama.gguf',
+        path.join('/plug/voices', 'candidates', 'take-4.wav'),
+        '--transcript',
+        config.make.line,
+        '/plug/voices/echan.voice.gguf',
+      ],
+    ]);
+  });
+
+  test('should refuse a pick outside 1 to 6', () => {
+    expect(() => pickArgs(config, 7)).toThrow(/1 to 6/);
+    expect(() => pickArgs(config, Number.NaN)).toThrow(/1 to 6/);
+  });
+});
+
+describe('parseImportArgs', () => {
+  test('should parse audio path, transcript, loudness, and --use flags', () => {
+    expect(
+      parseImportArgs([
+        './my sample.wav',
+        '--transcript',
+        'おはよう。',
+        '--lufs',
+        '-18',
+        '--use',
+      ])
+    ).toEqual({
+      audioPath: './my sample.wav',
+      transcript: 'おはよう。',
+      transcriptFile: undefined,
+      name: 'my-sample',
+      out: undefined,
+      lufs: -18,
+      keepLoudness: false,
+      use: true,
+    });
+  });
+
+  test('should accept an explicit --name, --out, --transcript-file, and --keep-loudness', () => {
+    expect(
+      parseImportArgs([
+        'clip.mp3',
+        '--transcript-file',
+        'line.txt',
+        '--name',
+        'miku_v2',
+        '--out',
+        'voices/miku_v2.voice.gguf',
+        '--keep-loudness',
+      ])
+    ).toEqual({
+      audioPath: 'clip.mp3',
+      transcript: undefined,
+      transcriptFile: 'line.txt',
+      name: 'miku_v2',
+      out: 'voices/miku_v2.voice.gguf',
+      lufs: undefined,
+      keepLoudness: true,
+      use: false,
+    });
+  });
+
+  test('should reject missing audio, conflicting flags, or invalid voice names', () => {
+    expect(() => parseImportArgs([])).toThrow(/usage/);
+    expect(() =>
+      parseImportArgs([
+        'a.wav',
+        '--transcript',
+        'hi',
+        '--transcript-file',
+        't.txt',
+      ])
+    ).toThrow(/not both/);
+    expect(() =>
+      parseImportArgs(['a.wav', '--lufs', '-16', '--keep-loudness'])
+    ).toThrow(/not both/);
+    expect(() => parseImportArgs(['a.wav', '--name', 'bad/name'])).toThrow(
+      /invalid voice name/
+    );
+  });
+});
+
+describe('importArgs', () => {
+  test('should build speech voice argv with transcript and loudness option', () => {
+    expect(
+      importArgs(config, {
+        wavPath: '/tmp/sample.wav',
+        transcript: 'こんにちは、おじさん。',
+        outPath: '/plug/voices/custom.voice.gguf',
+        keepLoudness: true,
+      })
+    ).toEqual([
+      '/bin/speech',
+      [
+        'voice',
+        '/m/drama.gguf',
+        '/tmp/sample.wav',
+        '--transcript',
+        'こんにちは、おじさん。',
+        '--keep-loudness',
+        '/plug/voices/custom.voice.gguf',
+      ],
+    ]);
+  });
+
+  test('should refuse an empty transcript', () => {
+    expect(() =>
+      importArgs(config, {
+        wavPath: '/tmp/s.wav',
+        transcript: '   ',
+        outPath: '/plug/voices/x.voice.gguf',
+      })
+    ).toThrow(/transcript/);
+  });
+});
+
+describe('applyVoiceConfig', () => {
+  test('should merge voice and relative POSIX voiceFile into existing config.json', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() => JSON.stringify({ spoken: { writer: 'agy' } })),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyVoiceConfig(
+      path.resolve('/plug'),
+      {
+        voice: 'myvoice',
+        voiceFile: path.resolve('/plug', 'voices', 'myvoice.voice.gguf'),
+      },
+      { fs: files }
+    );
+    expect(res).toEqual({
+      voice: 'myvoice',
+      voiceFile: 'voices/myvoice.voice.gguf',
+    });
+    expect(JSON.parse(written)).toEqual({
+      spoken: { writer: 'agy' },
+      voice: 'myvoice',
+      voiceFile: 'voices/myvoice.voice.gguf',
+    });
+  });
+});
