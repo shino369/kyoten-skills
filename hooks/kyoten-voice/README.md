@@ -177,24 +177,17 @@ Files install into `<kyoten>/plugins/hooks/kyoten-voice/` (git-ignored, preserve
 `kyoten update`). In Codex, run `/hooks` once if you have not yet trusted kyoten's plugin hook
 entries.
 
-### 3.2 Enable Stop & Progress Hooks for Antigravity CLI (`agy`)
+### 3.2 Optional `PostInvocation` Progress Hook for Antigravity CLI (`agy`)
 
-`kyoten`'s built-in `plugins-post-tool` manifest already wires `PostToolUse` on `agy` (and
-`claude`), while `plugins-stop` currently wires `claude`, `codex`, and `dsh`. To speak final
-replies (and optional mid-task progress notes after every tool turn) directly in **Antigravity
-CLI (`agy`)** without modifying kyoten's tracked files, add a machine-local entry in
-`~/.gemini/config/hooks.json`:
+`kyoten`'s built-in `plugins-stop` and `plugins-post-tool` entries wire `Stop` and `PostToolUse` on
+`agy` automatically (just like Claude Code and Codex). If you also want `agy` to speak mid-task
+progress notes on `PostInvocation` (`"progress": true` in `config.json`), add a machine-local entry
+in `~/.gemini/config/hooks.json` (**do not** add a second `Stop` entry there if your kyoten already
+wires `plugins-stop` in `.agents/hooks.json`, or replies will be spoken twice):
 
 ```json
 {
   "kyoten-voice": {
-    "Stop": [
-      {
-        "type": "command",
-        "command": "node C:/Users/<you>/Documents/Github/kyoten/plugins/hooks/kyoten-voice/hook.js --agy",
-        "timeout": 10
-      }
-    ],
     "PostInvocation": [
       {
         "type": "command",

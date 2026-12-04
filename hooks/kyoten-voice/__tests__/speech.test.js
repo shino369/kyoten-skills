@@ -114,13 +114,13 @@ describe('toSpeech', () => {
     ).toEqual(['詳しくは公式の説明を読んでね。', 'も見てね。']);
   });
 
-  test('says what pnpm check does and removes file paths', () => {
+  test('says what pnpm check does and removes POSIX and Windows file paths', () => {
     expect(
       toSpeech(
-        '`pnpm check` が通ったよ。docs/DESIGN.md:12 を直したの。',
+        '`pnpm check` が通ったよ。docs/DESIGN.md:12 と C:\\Users\\me\\proj\\src\\a.js を直したの。',
         config
       )
-    ).toEqual(['チェック が通ったよ。', 'を直したの。']);
+    ).toEqual(['チェック が通ったよ。', 'と を直したの。']);
   });
 
   test('keeps the subject when reporting the task verification result', () => {
@@ -269,9 +269,11 @@ describe('splitRequests', () => {
     ).toEqual(['「見よ？」の 1行だけ。', '『だめ！』って言ったの。']);
   });
 
-  test('keeps a long sentence without 、 whole', () => {
+  test('hard-cuts a long sentence without 、 at chunkChars', () => {
     expect(splitRequests('あ'.repeat(20) + '。', 10)).toEqual([
-      'あ'.repeat(20) + '。',
+      'あ'.repeat(10),
+      'あ'.repeat(10),
+      '。',
     ]);
   });
 });

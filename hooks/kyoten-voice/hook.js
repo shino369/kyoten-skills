@@ -256,17 +256,21 @@ export function progressOf(input, readers = {}) {
   return null;
 }
 
+const MAX_PLAY_MS = 10 * 60 * 1000;
+
 /**
- * Fast, non-blocking check for whether say.js is currently running (pid alive).
+ * Fast, non-blocking check for whether say.js is currently running (pid alive),
+ * capped by pid-file age so an OS-reused PID after a crash never mutes progress.
  *
  * @param {string} stateDir
+ * @param {number} [now]
  * @returns {boolean}
  */
-function isSayRunning(stateDir) {
+export function isSayRunning(stateDir, now = Date.now()) {
   try {
-    const rec = JSON.parse(
-      fs.readFileSync(path.join(stateDir, 'say.pid'), 'utf8')
-    );
+    const file = path.join(stateDir, 'say.pid');
+    if (now - fs.statSync(file).mtimeMs > MAX_PLAY_MS) return false;
+    const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!Number.isInteger(rec?.pid) || rec.pid <= 0) return false;
     process.kill(rec.pid, 0);
     return true;
@@ -381,9 +385,6 @@ export async function handleProgress(input, config, deps) {
   if (typeof prev.lastAt === 'number' && now - prev.lastAt < prog.cooldownMs) {
     return { spoken: false, reason: 'cooldown' };
   }
-  if (!(await deps.up(config.port))) {
-    return { spoken: false, reason: 'engine down' };
-  }
   const note = progressOf(input, {
     readClaude: deps.readClaudeProgress,
     readAgy: deps.readAgyProgress,
@@ -400,7 +401,11 @@ export async function handleProgress(input, config, deps) {
   });
   if (requests.length === 0)
     return { spoken: false, reason: 'nothing to speak' };
+  // Claim before the network await to narrow parallel PostToolUse races.
   writeState({ lastId: key, lastAt: now });
+  if (!(await deps.up(config.port))) {
+    return { spoken: false, reason: 'engine down' };
+  }
   deps.start({
     requests,
     ...(config.jev === false ? { reply: redactSecrets(note.text) } : {}),
@@ -454,22 +459,22 @@ function startSay(job) {
 
 async function main() {
   const directAgy = process.argv.includes('--agy');
-  let text = '';
-  for await (const chunk of process.stdin) text += chunk;
-  const parsed = JSON.parse(text || '{}');
-  const input = directAgy
-    ? {
-        event:
-          parsed.hookEventName === 'PostInvocation' ||
-          parsed.hookEventName === 'PostToolUse'
-            ? 'progress'
-            : 'stop',
-        harness: 'agy',
-        session: parsed.conversationId ?? null,
-        raw: parsed,
-      }
-    : parsed;
   try {
+    let text = '';
+    for await (const chunk of process.stdin) text += chunk;
+    const parsed = JSON.parse(text || '{}');
+    const input = directAgy
+      ? {
+          event:
+            parsed.hookEventName === 'PostInvocation' ||
+            parsed.hookEventName === 'PostToolUse'
+              ? 'progress'
+              : 'stop',
+          harness: 'agy',
+          session: parsed.conversationId ?? null,
+          raw: parsed,
+        }
+      : parsed;
     await handleEvent(input, loadConfig(DIR), {
       up: engineUp,
       start: startSay,
@@ -485,8 +490,7 @@ if (
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
   main().catch(() => {
-    if (process.argv.includes('--agy')) process.stdout.write('{}');
-    // fail open: the hook never blocks the agent
+    // fail open; with --agy, main() already wrote {} in its finally block
   });
 }
 /* c8 ignore stop */

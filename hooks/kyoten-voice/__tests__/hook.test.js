@@ -6,6 +6,7 @@ import {
   handleEvent,
   handleProgress,
   handleStop,
+  isSayRunning,
   lastProgressFromAgyTranscript,
   lastProgressFromClaudeTranscript,
   lastReplyFromAgyTranscript,
@@ -478,5 +479,50 @@ describe('handleProgress and handleEvent', () => {
       harness: 'agy',
       progress: true,
     });
+  });
+
+  test('should write progress state before awaiting engine up to narrow parallel races', async () => {
+    let state = {};
+    const events = [];
+    const d = deps({
+      now: () => 10_000,
+      isPlaying: () => false,
+      readState: () => state,
+      writeState: (s) => {
+        events.push('write');
+        state = s;
+      },
+      up: vi.fn(async () => {
+        events.push('up');
+        return true;
+      }),
+      readAgyProgress: vi.fn(() => ({
+        id: 'step:77',
+        text: '並列ツール実行中だよ。',
+      })),
+    });
+    expect(
+      await handleProgress(
+        { event: 'post_tool', harness: 'agy', session: 'conv-3', raw: {} },
+        progCfg,
+        d
+      )
+    ).toEqual({ spoken: true });
+    expect(events).toEqual(['write', 'up']);
+  });
+});
+
+describe('isSayRunning', () => {
+  test('should ignore stale say.pid files older than 10 minutes', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-pid-'));
+    try {
+      const file = path.join(dir, 'say.pid');
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid }));
+      const mtime = fs.statSync(file).mtimeMs;
+      expect(isSayRunning(dir, mtime + 5_000)).toBe(true);
+      expect(isSayRunning(dir, mtime + 11 * 60 * 1000)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

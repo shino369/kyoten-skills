@@ -104,7 +104,7 @@ function stripMarkup(text) {
       .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
       .replace(/https?:\/\/[^\s()（）「」、。]+/g, ' ')
       .replace(
-        /(?:~|\.{1,2})?\/?[\w.-]+(?:\/[\w.-]+)+(?::\d+(?::\d+)?)?/g,
+        /(?:~|\.{1,2}|[A-Za-z]:)?[\\/]?[\w.-]+(?:[\\/][\w.-]+)+(?::\d+(?::\d+)?)?/g,
         (path) => (/[A-Za-z]/.test(path) ? ' ' : path)
       )
       .replace(/\b[\w-]+\.[a-z]{1,5}:\d+\b/gi, ' ')
@@ -179,10 +179,13 @@ export function splitRequests(text, chunkChars) {
     const pieces = sentence.match(/[^、]+(?:、|$)/g) ?? [sentence];
     const out = [];
     for (const piece of pieces) {
-      const last = out.length - 1;
-      if (last >= 0 && out[last].length + piece.length <= chunkChars)
-        out[last] += piece;
-      else out.push(piece);
+      for (let i = 0; i < piece.length; i += chunkChars) {
+        const part = piece.slice(i, i + chunkChars);
+        const last = out.length - 1;
+        if (last >= 0 && out[last].length + part.length <= chunkChars)
+          out[last] += part;
+        else out.push(part);
+      }
     }
     return out.map((s) => s.trim()).filter(Boolean);
   });
