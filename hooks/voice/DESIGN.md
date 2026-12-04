@@ -673,3 +673,34 @@ The full rewrite was longer than the text (it verbalized the code block) and was
 summaries repeated a point across parts and once read a path; the one-call summary kept the
 conclusion and the closing question. After part 1 the writer was never what the speech waited
 for; the 0–4 s stalls came from a long take following a short one (section 6's check).
+
+## 14. Post-handoff revisions (Windows RTX 5090 & latency/quality fixes, 2026-12-04)
+
+Verified on Windows 11 + RTX 5090 (`speech.cpp 0.11.4` Vulkan0, RTF 0.28–0.34, streaming TTFA
+93–104 ms, `speech serve` ready in 7.1–7.7 s, +24.5 GiB VRAM) and `ffplay` 9.1:
+
+- **Tag before packing + short first chunk (`say.js`, `config.js`):** Removed pre-tagging
+  `packPart(..., tags: null)` in `say.js`, which previously merged different-emotion sentences and
+  collapsed short replies to 1 request (causing `tag.js` `requests.length < 2` to skip Jev/agent
+  tagging). Packing now runs inside `speakAll` after tags arrive, with `chunkChars: 50`,
+  `packChars: 45`, and `firstChunkChars: 35` to lower early-EOS rates and speed up first audio.
+- **Overlap-free generation fencing + batched Windows CIM (`proc.js`, `say.js`, `voice.js`):**
+  Added `claimGeneration` / `isCurrentGeneration` (`state/generation`) checked before every
+  synthesis, player spawn, and write, plus in `voice.js stop`/`off`, eliminating overlapping
+  `ffplay` instances even under racing Stop hooks or Windows `TerminateProcess` (where `SIGTERM`
+  handlers do not run). Batched Windows `Get-CimInstance` lookup checks both `ffplay` and `say.js`
+  PIDs in one `powershell.exe` call (~213 ms vs ~417 ms on `pwsh.exe`).
+- **Stronger ASR QA + best-take selection + PCM polish (`say.js`):** `looksCut` weights kanji at
+  1.3 (`MAX_CHARS_PER_SECOND = 9`); `heardAll` adds normalized character coverage (`>= 0.65` for
+  takes `>= 8` chars) to catch dropped openings/middles while ignoring trailing small kana
+  (`っぁぃぅぇぉ`) omitted by ASR; all retry attempts (including the final retry) are scored so the
+  best take is played rather than blindly playing the last retry. `polishPcm` trims excess outer
+  silence (keeping a 30 ms margin) and applies a 12 ms linear fade-in/out.
+- **Antigravity CLI (`agy`) support (`tag.js`, `spoken.js`, `hook.js`, `hook.json`):** Added
+  tool-free `stream-json` execution for `agy` (default `gemini-4-hydrogen-low`: 9.8 s summary,
+  7.3 s tagging including ~4 s CLI start; `spoken.timeoutMs: 20000`, `style.timeoutMs: 10000`),
+  fixing the invalid `agy -p --model` example in section 5.1. Added `lastReplyFromAgyTranscript`
+  (reading the last non-tool `PLANNER_RESPONSE` from `transcript_full.jsonl`) and `--agy` direct
+  Stop-hook mode for `~/.gemini/config/hooks.json`.
+- **Cross-platform tests:** Fixed 3 POSIX-separator assertions in `__tests__/say.test.js` and
+  `__tests__/voice.test.js` using `path.join` (173/173 passing on Windows).
