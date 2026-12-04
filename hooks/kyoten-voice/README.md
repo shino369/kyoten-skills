@@ -3,8 +3,9 @@
 Speak the coding agent's final Japanese reply aloud using local
 [Drama-3-Japanese](https://huggingface.co/Aratako/Drama-3-Japanese) (`Q4_K` GGUF) on
 [`speech.cpp`](https://github.com/nyosegawa/speech.cpp), with automatic emotion-tag selection,
-2-stage ASR take verification, overlap-free interruption, custom user sample-voice import, and
-long-reply summarization.
+2-stage ASR take verification, overlap-free interruption, custom user sample-voice import,
+long-reply summarization, optional mid-task progress notes, and an optional full LLM rewrite
+mode (`"jev": false`) that turns file paths and commands into natural spoken words.
 
 Supports **Claude Code** (including `dscc`), **Codex**, and **Antigravity CLI (`agy`)** on
 **macOS (Apple Silicon / Metal)** and **Windows 11 (Vulkan, e.g. RTX 5090)**.
@@ -19,7 +20,7 @@ Supports **Claude Code** (including `dscc`), **Codex**, and **Antigravity CLI (`
 flowchart TD
     A["Stop hook (final reply)"] --> B["hook.js (<= 150 ms, fail-open)"]
     A2["PostToolUse / PostInvocation (optional progress: true)"] --> B2["Dedup step/uuid + cooldown + skip-while-playing"]
-    B2 -- "New progress note" --> E2["toSpeech() <= 140ch (fast path, no LLM summary)"] --> F
+    B2 -- "New progress note" --> E2["toSpeech() <= 140ch (+ raw note when jev: false)"] --> F
     B --> C{"Engine up & >= 20% Japanese?"}
     C -- No --> Z["Exit silently (no audio)"]
     C -- Yes --> D["Read reply: last_assistant_message or transcript_full.jsonl"]
@@ -27,12 +28,12 @@ flowchart TD
     E --> F["Spawn detached say.js with temp job JSON"]
 
     F --> G["Claim state/generation + stop previous say.js & ffplay"]
-    G --> H{"Shaped length > 200 chars & speak != full & not progress?"}
+    G --> H{"shouldUseSpoken(): jev: false, or (long final reply & speak != full)?"}
 
-    H -- "Short reply / progress" --> I["pickTags(): Jev (~0.3s) -> agent / agy / local -> rules fallback"]
+    H -- "No (jev: true, short reply / progress)" --> I["pickTags(): Jev (~0.3s) -> agent / agy / local -> rules fallback"]
     I --> J["packPart() AFTER tagging: pack <= 45ch, chunk <= 50ch, first <= 35ch"]
 
-    H -- "Long final reply" --> K["spokenParts(): summarize into 3–5 tagged lines (agent / agy / local)"]
+    H -- "Yes" --> K["spokenParts(): rewrite into tagged lines (Haiku / Luna / Hydrogen / local)"]
     K --> L["parseSpoken() + packPart() (first <= 35ch)"]
 
     J --> M["Per chunk: POST /v1/audio/speech (Drama-3-Japanese + voice.gguf)"]
@@ -71,11 +72,11 @@ sequenceDiagram
 
 | Area                                  | Design decision                                                                                                                                                                                                                                                                                                                                      | Why                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Engine lifecycle**                  | Manual `voice.js on` / `off`; the Stop hook never auto-starts the engine.                                                                                                                                                                                                                                                                            | `speech serve` with Drama `Q4_K` + `qwen3-asr-0.6b` holds ~21–24.5 GiB RAM/VRAM. Ready in ~6–7.7 s once warm; RTX 5090 runs at RTF 0.28–0.34 (streaming TTFA 93–104 ms).                                                                                                                                                          |
+| **Engine lifecycle**                  | Manual `voice.js on` / `off` (or `kyoten plugin run kyoten-voice on` / `off`); the Stop hook never auto-starts the engine. Each synthesis request aborts after `synthTimeoutMs` (45 s).                                                                                                                                                              | `speech serve` with Drama `Q4_K` + `qwen3-asr-0.6b` holds ~21–24.5 GiB RAM/VRAM. Ready in ~6–7.7 s once warm; RTX 5090 runs at RTF 0.28–0.34 (streaming TTFA 93–104 ms). The timeout keeps a stalled engine from wedging `say.js` (and `say.pid`, which would mute every later progress note).                                    |
 | **Text shaping (`speech.js`)**        | Drops fenced code, tables, box-drawing trees, HTML, URLs, file paths, and secrets; keeps short inline identifiers; turns `♡` between kana/kanji into `。`; removes counter spaces (`5 通り` → `5通り`) while keeping spaces around Latin words; upper-cases vowel-less acronyms (`pnpm` → `PNPM`).                                                   | Drama-3-Japanese drops numbers before spaced counters, mumbles underscored identifiers, and runs sentences together when `♡` is stripped without punctuation. Replies under 20% Japanese (`MIN_JAPANESE_SHARE = 0.2`) are skipped so English replies or pre-language-guard replies stay silent.                                   |
 | **Tag first, pack second (`say.js`)** | Run `pickTags()` on individual sentences first, then `packPart()` consecutive same-tag sentences (`packChars: 45`, `chunkChars: 50`, `firstChunkChars: 35`).                                                                                                                                                                                         | Packing _before_ tagging merged different emotions into one take and collapsed short replies to 1 item (skipping Jev/agent tagging). Keeping chunks `<= 50` chars sharply reduces Drama early-EOS / dropped words, and capping chunk 1 at `<= 35` chars cuts time-to-first-audio while later chunks synthesize in the background. |
 | **Style taggers (`tag.js`)**          | Default: **TypeSafe Jev** (`jev-1.14.0`, ~0.3 s, 39/40 on structured `covers`/`not` criteria). Fallbacks: headless **agent** (Claude Haiku / Codex Luna / Antigravity `gemini-4-hydrogen-low`), **local** (`llama-server` + JSON schema enum), and instant **keyword rules**.                                                                        | Request 1 waits at most `firstWaitMs` (1000 ms) so a slow tagger never blocks speech; Jev answers well within that budget. Tags come from a closed allowlist (`style.tags`), so untrusted reply text can never inject arbitrary bracketed prompts.                                                                                |
-| **Long replies (`spoken.js`)**        | Replies over `spoken.minChars` (200 chars) are rewritten into 3–5 tagged sentences (`speak: "summary"`): opening, main points / question, and closing remark verbatim when short (`<= 40` chars).                                                                                                                                                    | Across 348 real workspace replies, median shaped length was 584 chars and stripping code left grammatical holes. Summarizing keeps spoken feedback concise and natural.                                                                                                                                                           |
+| **Long replies (`spoken.js`)**        | Replies over `spoken.minChars` (200 chars) are rewritten into 1–5 tagged sentences (`speak: "summary"`): opening, main points / question, and closing remark verbatim when short (`<= 40` chars). With `"jev": false`, every reply and progress note takes this path (progress notes use a 1–2 sentence prompt capped at `progress.maxChars`).       | Across 348 real workspace replies, median shaped length was 584 chars and stripping code left grammatical holes. Summarizing keeps spoken feedback concise and natural; the full-rewrite mode also turns file paths and commands (which `toSpeech()` drops) into spoken words.                                                    |
 | **2-stage take QA (`say.js`)**        | Stage 1: `looksCut()` checks duration `>= 0.3 s` and mora-weighted speed `<= 9` weighted chars/s (kanji = `1.3`, kana/digits = `1.0`, Latin = `0.5`). Stage 2: `qwen3-asr-0.6b` checks sentence endings in order (ignoring trailing small kana `っぁぃぅぇぉ` omitted by ASR) **and** normalized character coverage `>= 65%` for takes `>= 8` chars. | Endings catch early-EOS cuts; coverage catches dropped openings and mid-sentence words despite kanji/kana spelling differences. Multi-sentence failures split sentence by sentence; every retry attempt (including the last) is scored so the best take always plays.                                                             |
 | **Smooth boundaries (`say.js`)**      | `polishPcm()` trims outer near-silence (preserving a 30 ms margin) and applies a 12 ms linear fade-in/out; `lazyPlayer()` feeds `leadMs` (400 ms) for Bluetooth wake-up, `gapMs` (500 ms) between takes, silence keepalive during retries, and 500 ms end drain.                                                                                     | Prevents Bluetooth first-mora clipping, clicks at chunk boundaries, and SDL audio callback stalls when a retry takes longer than the queued buffer.                                                                                                                                                                               |
 | **Overlap prevention (`proc.js`)**    | `state/generation` token checked before every synthesis, player spawn, and playback write, plus `voice.js stop`/`off`. On Windows, both PIDs (`ffplay` and `say.js`) are verified in one batched `powershell.exe` CIM call (~213 ms).                                                                                                                | Windows `process.kill()` uses `TerminateProcess` without running `SIGTERM` handlers; generation fencing guarantees an older `say.js` can never spawn or feed a second `ffplay`.                                                                                                                                                   |
@@ -219,6 +220,13 @@ for `hooks.json` changes to take effect. To hear mid-task progress notes, also s
 The default style tagger is **TypeSafe Jev** (`jev-1.14.0`, ~0.3 s per call, best accuracy on
 short replies). Without a key, the plugin falls back automatically to the headless agent tagger
 (or keyword rules if that fails). Never commit, log, or echo the key.
+
+> **No key, or want file paths and commands spoken as words?** Set `"jev": false` in
+> `config.json`. Jev is then never called, and every reply and progress note is rewritten by the
+> harness's low-tier model (Claude Code → Haiku, Codex → Luna, `agy` → `gemini-4-hydrogen-low`).
+> Slower (an LLM call per reply: ~1–3 s for Haiku/Luna, ~4–10 s for `agy` on Windows), but
+> `utils/plugins/hooks.js に cli を足すよ` is spoken as 「プラグインのファイルに cli を足すね」
+> instead of a sentence with a hole in it. See §6.2 A2.
 
 - **macOS (Keychain — prompts securely, nothing in shell history):**
   ```bash
@@ -541,3 +549,15 @@ Runtime diagnostics (retries, ASR mismatches, player/HTTP errors) are appended t
 - **No sound in `agy` after adding `~/.gemini/config/hooks.json`:** Start a new `agy` session (or
   resume with `agy -c`) so Antigravity loads the updated `hooks.json`, and verify `voice.js status`
   reports `engine: up`.
+- **`engine: up` but no sound, and progress notes stay silent:** the engine may answer
+  `GET /v1/models` while `/v1/audio/speech` hangs (seen with an engine started before a plugin
+  rename, whose `server.pid` was lost so `voice.js off` could not stop it). Each request now
+  aborts after `synthTimeoutMs`; to recover, stop the old `speech` process, then run
+  `kyoten plugin run kyoten-voice on` from your own terminal.
+- **The engine dies right after `voice.js on` from an agent:** some agent tool runners kill child
+  processes when the command ends. Start the engine from your own terminal.
+- **Memory still looks used after `voice.js off`:** check that no `speech` process is left. If none
+  is, Windows is only keeping the model file in its standby cache, which is freed as soon as
+  another program needs it.
+- **File names and commands are skipped mid-sentence:** `toSpeech()` drops paths and commands on
+  the fast path. Set `"jev": false` to have the harness's low-tier model say them as words.
