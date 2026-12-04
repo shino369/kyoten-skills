@@ -61,8 +61,9 @@ If a workspace policy blocks `Invoke-WebRequest` or `powershell`, download
 verify the SHA-256, and unpack into `%LOCALAPPDATA%\Programs\speech.cpp\<version>\` (see
 `speech.cpp`'s `docs/install.md`).
 
-Below, `speech` is the installed binary. Irodori models are fetched by name on first use (into
-the speech.cpp cache). Drama needs a manual download: [references/drama3ja.md](references/drama3ja.md).
+Below, `speech` is the installed binary (`speech update` upgrades an existing install). Irodori
+models are fetched by name on first use (into the speech.cpp cache). Drama needs a manual
+download: [references/drama3ja.md](references/drama3ja.md).
 
 ## Speak once
 
@@ -129,9 +130,9 @@ Full production workflow (casting, script writing, per-line audit, assembly, and
 video visualizer): [references/asmr.md](references/asmr.md). Key rules:
 
 - Cast the reference voice **in whisper mode** (6–12 s, unambiguous words) so the voice file
-  carries close-mic breathiness; then drop the `[caption]` and steer each beat with inline tags
-  (`[耳元で][囁き]`, `[息多めに][囁き]`, `[優しく][囁き]`, `[くすくす笑い][囁き]`, `[吐息]`,
-  `[眠そうに][囁き]`).
+  carries close-mic breathiness; then drop the `[caption]` and repeat inline tags on **every**
+  split line (`[耳元で][囁き]`, `[息多めに][囁き]`, `[優しく][囁き]`, `[くすくす笑い][囁き]`,
+  `[吐息]`, `[眠そうに][囁き]`) because Drama requests are independent.
 - Write uncommon or context-dependent kanji in hiragana (`労って` → `ねぎらって`) and avoid
   tongue-twister consonant chains; split any line with 3+ commas if seeds cut off at the same
   clause.
@@ -148,6 +149,8 @@ curl -fsSN http://127.0.0.1:8199/v1/audio/speech -H 'Content-Type: application/j
   ffplay -loglevel error -nodisp -autoexit -f s16le -ar 48000 -ac 1 -i -
 ```
 
+- Poll `GET http://127.0.0.1:8199/v1/models` until HTTP 200 to wait for model load (~6–12 s for
+  Drama) before sending requests.
 - The rate is in `X-Sample-Rate`: 48000 for Irodori, 44100 for Drama.
 - Members: `input`, `voice` (`none` or an added voice), `model` (optional), `response_format`
   `wav` (default) or `pcm`, `stream_format` `sse` (with `pcm`), `instructions` (Irodori), and model

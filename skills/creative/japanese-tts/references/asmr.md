@@ -41,6 +41,9 @@ memory or the MIT licence constrains the run.
   breath-heavy whispers than simpler phrasing (`もうパソコンも閉じて`).
 - **For Irodori, avoid ultra-short lines.** Whispered lines around 10 characters or fewer can drift
   from the voice file or add a short hallucinated tail word; combine them to ~15+ characters.
+- **Repeat inline tags on every split line.** Each Drama request is independent, so inline tags
+  like `[耳元で][囁き]` on sentence 1 do not carry over to sentence 2. Repeat the whisper tags on
+  every split request to keep the soft close-mic delivery locked from start to finish.
 - **Vary inline tags across beats** so a multi-minute script breathes naturally instead of droning:
 
 | Beat                    | Drama inline tags           | Irodori emoji |
@@ -54,17 +57,27 @@ memory or the MIT licence constrains the run.
 
 ## 3. Generate, retry, and audit every segment
 
-- **Run one persistent `speech serve` with `--add-voice`.** Keeping the server warm avoids
-  reloading the model and caches the voice file's codec prompt across lines (~0.09–0.21 s first
-  audio on RTX 5090, ~0.3 s on M4 Pro after the first warm request).
+- **Run one persistent `speech serve` with `--add-voice`.** Poll
+  `GET http://127.0.0.1:<port>/v1/models` until HTTP 200 so the model finishes loading (~6–12 s for
+  Drama) before sending the first line. Keeping the server warm avoids reloading weights and caches
+  the voice file's codec prompt across lines (~0.09–0.21 s first audio on RTX 5090, ~0.3 s on M4
+  Pro after the first warm request).
 - **Save each accepted line as its own WAV** (`line-01.wav`, `line-02.wav`, …) so individual lines
   can be re-rolled or split without regenerating the whole script.
 - **Fast automated triage before listening:**
   - Reject takes where `X-Speech-Stop` is not `complete`, duration is `< 0.3 s`, or speaking rate
     exceeds ~7–8 characters per second. Complete whispered ASMR typically runs **1.5–4 characters
     per second**.
+  - For batch ASR scoring, strip `[...]` tags and punctuation, fold katakana (`ァ–ヶ`) to hiragana,
+    and compute sequence-match coverage against the target line: `< 0.6` reliably catches cut-offs
+    or dropped clauses, and `< 0.8` flags lines worth a closer check.
   - Retry failed lines with distinct seeds (e.g. `3, 5, 7, 11, 13, 17, 19`). If 4–5 seeds still cut
     off at the same comma or clause, **split the sentence** rather than burning more seeds.
+- **Checking voice drift on long batches:** pause-segmented pitch (F0) checks spot voice changes in
+  normal voiced speech, but **fail on pure whispers** because whispers have little vocal-fold
+  periodicity. To check speaker consistency automatically across many whispered clips, trim
+  leading/trailing silence and compare speaker embeddings (e.g., ECAPA cosine similarity of each
+  clip against the reference, and the last 2 s against the rest for end-of-take drift).
 - **Always audit final takes by ear—treat ASR as a coarse filter only.** On soft whispers,
   `qwen3-asr-0.6b` produces both false positives on cleanly pronounced words (mishearing whispered
   `バグ` as `僕`, `囁いてて` as `支えてて`, or `ぎゅって` as `急って`) and false negatives on subtle

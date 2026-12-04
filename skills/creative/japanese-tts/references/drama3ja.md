@@ -34,7 +34,8 @@ about 27 GiB.
   emotion shifts follow the words more than the tag.
 - `<|speaker:0|>` … `<|speaker:15|>` switch speakers in one text (scenes).
 - Options: `seed`, `temperature` (1), `top_p` (0.9), `top_k` (30), `max_seconds` (47.6 per chunk;
-  CLI exit code 3 when hit). `instructions`, `speed`, and `seconds` are refused.
+  CLI exit code 3 when hit). `instructions`, `speed`, `seconds`, and `repetition_penalty` are
+  refused.
 
 ## Voice files
 
