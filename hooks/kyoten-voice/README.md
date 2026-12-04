@@ -17,7 +17,9 @@ Supports **Claude Code** (including `dscc`), **Codex**, and **Antigravity CLI (`
 
 ```mermaid
 flowchart TD
-    A["Agent turn finishes (Stop hook)"] --> B["hook.js (<= 150 ms, fail-open)"]
+    A["Stop hook (final reply)"] --> B["hook.js (<= 150 ms, fail-open)"]
+    A2["PostToolUse / PostInvocation (optional progress: true)"] --> B2["Dedup step/uuid + cooldown + skip-while-playing"]
+    B2 -- "New progress note" --> E2["toSpeech() <= 140ch (fast path, no LLM summary)"] --> F
     B --> C{"Engine up & >= 20% Japanese?"}
     C -- No --> Z["Exit silently (no audio)"]
     C -- Yes --> D["Read reply: last_assistant_message or transcript_full.jsonl"]
@@ -25,12 +27,12 @@ flowchart TD
     E --> F["Spawn detached say.js with temp job JSON"]
 
     F --> G["Claim state/generation + stop previous say.js & ffplay"]
-    G --> H{"Shaped length > 200 chars & speak != full?"}
+    G --> H{"Shaped length > 200 chars & speak != full & not progress?"}
 
-    H -- "Short reply" --> I["pickTags(): Jev (~0.3s) -> agent / agy / local -> rules fallback"]
+    H -- "Short reply / progress" --> I["pickTags(): Jev (~0.3s) -> agent / agy / local -> rules fallback"]
     I --> J["packPart() AFTER tagging: pack <= 45ch, chunk <= 50ch, first <= 35ch"]
 
-    H -- "Long reply" --> K["spokenParts(): summarize into 3–5 tagged lines (agent / agy / local)"]
+    H -- "Long final reply" --> K["spokenParts(): summarize into 3–5 tagged lines (agent / agy / local)"]
     K --> L["parseSpoken() + packPart() (first <= 35ch)"]
 
     J --> M["Per chunk: POST /v1/audio/speech (Drama-3-Japanese + voice.gguf)"]
@@ -174,16 +176,25 @@ Files install into `<kyoten>/plugins/hooks/kyoten-voice/` (git-ignored, preserve
 `kyoten update`). In Codex, run `/hooks` once if you have not yet trusted kyoten's plugin hook
 entries.
 
-### 3.2 Enable Stop Hook for Antigravity CLI (`agy`)
+### 3.2 Enable Stop & Progress Hooks for Antigravity CLI (`agy`)
 
-`kyoten`'s built-in `plugins-stop` manifest currently wires `claude`, `codex`, and `dsh`. To speak
-replies directly in **Antigravity CLI (`agy`)** without modifying kyoten's tracked files, add a
-machine-local `Stop` hook in `~/.gemini/config/hooks.json`:
+`kyoten`'s built-in `plugins-post-tool` manifest already wires `PostToolUse` on `agy` (and
+`claude`), while `plugins-stop` currently wires `claude`, `codex`, and `dsh`. To speak final
+replies (and optional mid-task progress notes after every tool turn) directly in **Antigravity
+CLI (`agy`)** without modifying kyoten's tracked files, add a machine-local entry in
+`~/.gemini/config/hooks.json`:
 
 ```json
 {
   "kyoten-voice": {
     "Stop": [
+      {
+        "type": "command",
+        "command": "node C:/Users/<you>/Documents/Github/kyoten/plugins/hooks/kyoten-voice/hook.js --agy",
+        "timeout": 10
+      }
+    ],
+    "PostInvocation": [
       {
         "type": "command",
         "command": "node C:/Users/<you>/Documents/Github/kyoten/plugins/hooks/kyoten-voice/hook.js --agy",
@@ -195,9 +206,11 @@ machine-local `Stop` hook in `~/.gemini/config/hooks.json`:
 ```
 
 Use the POSIX path (`~/Documents/GitHub/kyoten/plugins/hooks/kyoten-voice/hook.js`) on macOS/Linux.
-`--agy` reads Antigravity's native Stop payload (`transcriptPath`, `terminationReason`), extracts
-the last non-tool `PLANNER_RESPONSE` from `transcript_full.jsonl`, and writes `{}` to stdout.
-Start a new `agy` session (or `agy -c`) for `hooks.json` changes to take effect.
+`--agy` reads Antigravity's native hook payload (`transcriptPath`, `terminationReason`,
+`hookEventName`), writes `{}` to stdout (never interfering with tool permissions), and deduplicates
+progress notes by `step_index` in `state/progress.json`. Start a new `agy` session (or `agy -c`)
+for `hooks.json` changes to take effect. To hear mid-task progress notes, also set
+`"progress": true` in `plugins/hooks/kyoten-voice/config.json`.
 
 ---
 
@@ -354,41 +367,43 @@ expand under your home directory; relative paths resolve under the plugin folder
 
 ### 6.1 Key Settings Reference
 
-| Key                                          | Default                                                                                                  | Meaning                                                                                                                 |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `speech`                                     | `~/.local/bin/speech` (POSIX) / `~/AppData/Local/Programs/speech.cpp/current/speech.exe` (Windows)       | Path to `speech` binary                                                                                                 |
-| `model`                                      | `~/Models/drama-3-japanese/Drama-35B-A3B-Japanese-v3-Q4_K.gguf`                                          | Drama-3-Japanese GGUF path                                                                                              |
-| `voice`                                      | `"echan"`                                                                                                | Registered voice name passed to `speech serve --add-voice` and `/v1/audio/speech`                                       |
-| `voiceFile`                                  | `"voices/echan.voice.gguf"`                                                                              | Path to the `.voice.gguf` file                                                                                          |
-| `port`                                       | `8199`                                                                                                   | Loopback HTTP port for `speech serve`                                                                                   |
-| `maxChars`                                   | `600`                                                                                                    | Maximum shaped characters spoken in `full` / `chunks` modes                                                             |
-| `chunkChars`                                 | `50`                                                                                                     | Maximum characters per synthesis request                                                                                |
-| `packChars`                                  | `45`                                                                                                     | Join consecutive same-tag short sentences up to this length (`0` disables)                                              |
-| `firstChunkChars`                            | `35`                                                                                                     | Cap on the very first chunk so audio starts quickly (`0` disables)                                                      |
-| `leadMs`                                     | `400`                                                                                                    | Leading silence before first audio (wakes Bluetooth headsets)                                                           |
-| `gapMs`                                      | `500`                                                                                                    | Silence inserted after each take                                                                                        |
-| `fadeMs`                                     | `12`                                                                                                     | Linear fade-in/out (ms) + outer silence trim on each PCM take (`0` disables)                                            |
-| `verifyTakes`                                | `true`                                                                                                   | Enable duration/speed + ASR take verification and retries                                                               |
-| `asr`                                        | `"qwen3-asr-0.6b"`                                                                                       | ASR model loaded alongside Drama (`null` disables ASR check)                                                            |
-| `asrTimeoutMs`                               | `3000`                                                                                                   | Per-take ASR timeout in ms (timed-out checks fail open)                                                                 |
-| `asrMinCoverage`                             | `0.65`                                                                                                   | Minimum normalized character ratio (`heard / expected`) for takes `>= 8` chars                                          |
-| `speak`                                      | `"summary"`                                                                                              | Long-reply mode (`> spoken.minChars`): `"summary"`, `"chunks"`, or `"full"`                                             |
-| `spoken.writer`                              | `"agent"`                                                                                                | Summarizer backend: `"agent"` (follows harness), `"agy"` (Antigravity CLI `stream-json`), or `"local"` (`llama-server`) |
-| `spoken.minChars` / `maxChars` / `timeoutMs` | `200` / `200` / `20000`                                                                                  | Long-reply threshold, target length, and writer timeout                                                                 |
-| `style.tagger`                               | `"jev"`                                                                                                  | `"jev"`, `"agent"`, `"agy"`, `"local"`, or `"rules"` (`style: null` disables tags)                                      |
-| `style.speaker` / `tags` / `rules`           | See `config.js`                                                                                          | Persona description, allowed Drama `[tags]` with `covers`/`not` criteria, and regex fallback rules                      |
-| `style.firstWaitMs` / `timeoutMs`            | `1000` / `10000`                                                                                         | Wait budget before request 1 falls back to rules; overall tagger timeout                                                |
-| `tagger.jev`                                 | `{ url: "https://api.typesafe.ai", model: "jev-1.14.0" }`                                                | TypeSafe Jev endpoint (must be `https://`) and model                                                                    |
-| `tagger.agy`                                 | `{ bin: "agy", model: "gemini-4-hydrogen-low" }`                                                         | Antigravity CLI binary and low-tier model (`gemini-4-hydrogen-low` recommended; `medium` is slower)                     |
-| `tagger.local`                               | `{ url: "http://127.0.0.1:8198", server: "llama-server", model: "~/Models/llm/Qwen3.5-4B-Q4_K_M.gguf" }` | Local OpenAI-compatible server (loopback only)                                                                          |
-| `player`                                     | `null`                                                                                                   | Custom PCM player argv array (`{rate}` replaced), e.g. explicit `ffplay.exe` path                                       |
+| Key                                          | Default                                                                                                  | Meaning                                                                                                                                                                                                                 |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `speech`                                     | `~/.local/bin/speech` (POSIX) / `~/AppData/Local/Programs/speech.cpp/current/speech.exe` (Windows)       | Path to `speech` binary                                                                                                                                                                                                 |
+| `model`                                      | `~/Models/drama-3-japanese/Drama-35B-A3B-Japanese-v3-Q4_K.gguf`                                          | Drama-3-Japanese GGUF path                                                                                                                                                                                              |
+| `voice`                                      | `"echan"`                                                                                                | Registered voice name passed to `speech serve --add-voice` and `/v1/audio/speech`                                                                                                                                       |
+| `voiceFile`                                  | `"voices/echan.voice.gguf"`                                                                              | Path to the `.voice.gguf` file                                                                                                                                                                                          |
+| `port`                                       | `8199`                                                                                                   | Loopback HTTP port for `speech serve`                                                                                                                                                                                   |
+| `maxChars`                                   | `600`                                                                                                    | Maximum shaped characters spoken in `full` / `chunks` modes                                                                                                                                                             |
+| `chunkChars`                                 | `50`                                                                                                     | Maximum characters per synthesis request                                                                                                                                                                                |
+| `packChars`                                  | `45`                                                                                                     | Join consecutive same-tag short sentences up to this length (`0` disables)                                                                                                                                              |
+| `firstChunkChars`                            | `35`                                                                                                     | Cap on the very first chunk so audio starts quickly (`0` disables)                                                                                                                                                      |
+| `leadMs`                                     | `400`                                                                                                    | Leading silence before first audio (wakes Bluetooth headsets)                                                                                                                                                           |
+| `gapMs`                                      | `500`                                                                                                    | Silence inserted after each take                                                                                                                                                                                        |
+| `fadeMs`                                     | `12`                                                                                                     | Linear fade-in/out (ms) + outer silence trim on each PCM take (`0` disables)                                                                                                                                            |
+| `verifyTakes`                                | `true`                                                                                                   | Enable duration/speed + ASR take verification and retries                                                                                                                                                               |
+| `asr`                                        | `"qwen3-asr-0.6b"`                                                                                       | ASR model loaded alongside Drama (`null` disables ASR check)                                                                                                                                                            |
+| `asrTimeoutMs`                               | `3000`                                                                                                   | Per-take ASR timeout in ms (timed-out checks fail open)                                                                                                                                                                 |
+| `asrMinCoverage`                             | `0.65`                                                                                                   | Minimum normalized character ratio (`heard / expected`) for takes `>= 8` chars                                                                                                                                          |
+| `speak`                                      | `"summary"`                                                                                              | Long-reply mode (`> spoken.minChars`): `"summary"`, `"chunks"`, or `"full"`                                                                                                                                             |
+| `spoken.writer`                              | `"agent"`                                                                                                | Summarizer backend: `"agent"` (follows harness), `"agy"` (Antigravity CLI `stream-json`), or `"local"` (`llama-server`)                                                                                                 |
+| `spoken.minChars` / `maxChars` / `timeoutMs` | `200` / `200` / `20000`                                                                                  | Long-reply threshold, target length, and writer timeout                                                                                                                                                                 |
+| `progress`                                   | `{ enabled: false, cooldownMs: 4000, skipWhilePlaying: true, maxChars: 140 }`                            | Opt-in mid-task progress notes (`PostToolUse` / `PostInvocation`). Set `"progress": true` to enable with defaults; always uses fast direct path (Jev/rules -> Drama, no LLM summary) and yields to final `Stop` replies |
+| `style.tagger`                               | `"jev"`                                                                                                  | `"jev"`, `"agent"`, `"agy"`, `"local"`, or `"rules"` (`style: null` disables tags)                                                                                                                                      |
+| `style.speaker` / `tags` / `rules`           | See `config.js`                                                                                          | Persona description, allowed Drama `[tags]` with `covers`/`not` criteria, and regex fallback rules                                                                                                                      |
+| `style.firstWaitMs` / `timeoutMs`            | `1000` / `10000`                                                                                         | Wait budget before request 1 falls back to rules; overall tagger timeout                                                                                                                                                |
+| `tagger.jev`                                 | `{ url: "https://api.typesafe.ai", model: "jev-1.14.0" }`                                                | TypeSafe Jev endpoint (must be `https://`) and model                                                                                                                                                                    |
+| `tagger.agy`                                 | `{ bin: "agy", model: "gemini-4-hydrogen-low" }`                                                         | Antigravity CLI binary and low-tier model (`gemini-4-hydrogen-low` recommended; `medium` is slower)                                                                                                                     |
+| `tagger.local`                               | `{ url: "http://127.0.0.1:8198", server: "llama-server", model: "~/Models/llm/Qwen3.5-4B-Q4_K_M.gguf" }` | Local OpenAI-compatible server (loopback only)                                                                                                                                                                          |
+| `player`                                     | `null`                                                                                                   | Custom PCM player argv array (`{rate}` replaced), e.g. explicit `ffplay.exe` path                                                                                                                                       |
 
 ### 6.2 Example `config.json` Profiles
 
-#### A. Windows RTX 5090 + Jev tagging + `agy` (`gemini-4-hydrogen-low`) long-reply summaries
+#### A. Windows RTX 5090 + Jev tagging + `agy` (`gemini-4-hydrogen-low`) long-reply summaries + progress notes
 
 ```json
 {
+  "progress": true,
   "spoken": {
     "writer": "agy"
   },

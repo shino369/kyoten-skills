@@ -87,6 +87,35 @@ describe('loadConfig', () => {
     const read = vi.fn(() => JSON.stringify({ style: null }));
     expect(loadConfig('/plug', read, '/home/me').style).toBeNull();
   });
+
+  test('should accept boolean or object progress config', () => {
+    expect(
+      loadConfig(
+        '/plug',
+        vi.fn(() => JSON.stringify({ progress: true })),
+        '/home/me'
+      ).progress
+    ).toEqual({
+      enabled: true,
+      cooldownMs: 4000,
+      skipWhilePlaying: true,
+      maxChars: 140,
+    });
+    expect(
+      loadConfig(
+        '/plug',
+        vi.fn(() =>
+          JSON.stringify({ progress: { enabled: true, cooldownMs: 2500 } })
+        ),
+        '/home/me'
+      ).progress
+    ).toEqual({
+      enabled: true,
+      cooldownMs: 2500,
+      skipWhilePlaying: true,
+      maxChars: 140,
+    });
+  });
 });
 
 describe('loadConfig on Windows', () => {

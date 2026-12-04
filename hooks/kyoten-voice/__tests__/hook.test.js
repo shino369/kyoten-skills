@@ -2,7 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
-import { handleStop, lastReplyFromAgyTranscript, replyOf } from '../hook.js';
+import {
+  handleEvent,
+  handleProgress,
+  handleStop,
+  lastProgressFromAgyTranscript,
+  lastProgressFromClaudeTranscript,
+  lastReplyFromAgyTranscript,
+  replyOf,
+} from '../hook.js';
 
 const config = { maxChars: 600, chunkChars: 80, port: 8199 };
 const japanese = 'できたよ、おじさん。テストも全部通ったの。';
@@ -194,5 +202,167 @@ describe('handleStop', () => {
       spoken: false,
       reason: 'no reply',
     });
+  });
+});
+
+describe('progress transcripts', () => {
+  test('should extract the newest tool-calling PLANNER_RESPONSE with step id from agy transcript', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-agy-prog-'));
+    try {
+      const compact = path.join(dir, 'transcript.jsonl');
+      const full = path.join(dir, 'transcript_full.jsonl');
+      fs.writeFileSync(compact, '');
+      fs.writeFileSync(
+        full,
+        [
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 10,
+            content: '最初の進捗だよ。',
+            tool_calls: [{ name: 'read_file' }],
+          }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 12,
+            content: 'テストを回してるよ♡',
+            tool_calls: [{ name: 'run_command' }],
+          }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            step_index: 14,
+            content: '最終返答だよ。',
+          }),
+        ].join('\n') + '\n'
+      );
+      expect(lastProgressFromAgyTranscript(compact)).toEqual({
+        id: 'step:12',
+        text: 'テストを回してるよ♡',
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('should extract the newest assistant text paired with tool_use from Claude transcript', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-claude-prog-'));
+    try {
+      const file = path.join(dir, 'session.jsonl');
+      fs.writeFileSync(
+        file,
+        [
+          JSON.stringify({
+            type: 'assistant',
+            uuid: 'u-1',
+            message: {
+              content: [
+                { type: 'text', text: 'コードを確認するね。' },
+                { type: 'tool_use', name: 'Read' },
+              ],
+            },
+          }),
+          JSON.stringify({
+            type: 'assistant',
+            uuid: 'u-2',
+            message: { content: [{ type: 'text', text: '最終返答。' }] },
+          }),
+        ].join('\n') + '\n'
+      );
+      expect(lastProgressFromClaudeTranscript(file)).toEqual({
+        id: 'uuid:u-1',
+        text: 'コードを確認するね。',
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('handleProgress and handleEvent', () => {
+  const progCfg = {
+    ...config,
+    progress: {
+      enabled: true,
+      cooldownMs: 4000,
+      skipWhilePlaying: true,
+      maxChars: 140,
+    },
+  };
+
+  test('should skip when progress playback is disabled', async () => {
+    const d = deps();
+    const out = await handleProgress(
+      { event: 'post_tool', harness: 'agy', raw: {} },
+      { ...progCfg, progress: { ...progCfg.progress, enabled: false } },
+      d
+    );
+    expect(out).toEqual({ spoken: false, reason: 'progress disabled' });
+    expect(d.start).not.toHaveBeenCalled();
+  });
+
+  test('should speak a new progress note via fast path, then deduplicate and respect cooldown and skipWhilePlaying', async () => {
+    let state = {};
+    let now = 10_000;
+    let playing = false;
+    const d = deps({
+      now: () => now,
+      isPlaying: () => playing,
+      readState: () => state,
+      writeState: (s) => (state = s),
+      readAgyProgress: vi.fn(() => ({
+        id: 'step:42',
+        text: 'テストを実行してるよ、ちょっと待ってね♡',
+      })),
+    });
+
+    // 1st call: speaks and omits `reply` so say.js skips LLM summary
+    expect(
+      await handleEvent(
+        {
+          event: 'post_tool',
+          harness: 'agy',
+          session: 'conv-1',
+          raw: { transcriptPath: '/t.jsonl' },
+        },
+        progCfg,
+        d
+      )
+    ).toEqual({ spoken: true });
+    expect(d.start).toHaveBeenCalledTimes(1);
+    expect(d.start.mock.calls[0][0]).toEqual({
+      requests: ['テストを実行してるよ、ちょっと待ってね'],
+      harness: 'agy',
+      progress: true,
+    });
+
+    // While playing: skipped
+    playing = true;
+    expect(
+      await handleProgress(
+        { event: 'post_tool', harness: 'agy', session: 'conv-1', raw: {} },
+        progCfg,
+        d
+      )
+    ).toEqual({ spoken: false, reason: 'already playing' });
+
+    // Within cooldown: skipped
+    playing = false;
+    now = 12_000;
+    expect(
+      await handleProgress(
+        { event: 'post_tool', harness: 'agy', session: 'conv-1', raw: {} },
+        progCfg,
+        d
+      )
+    ).toEqual({ spoken: false, reason: 'cooldown' });
+
+    // After cooldown, same step id: deduplicated
+    now = 20_000;
+    expect(
+      await handleProgress(
+        { event: 'post_tool', harness: 'agy', session: 'conv-1', raw: {} },
+        progCfg,
+        d
+      )
+    ).toEqual({ spoken: false, reason: 'already spoken' });
   });
 });

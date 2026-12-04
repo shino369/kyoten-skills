@@ -695,6 +695,7 @@ async function main() {
   };
   try {
     if (
+      !job.progress &&
       style &&
       typeof job.reply === 'string' &&
       needsSpoken(requests, config)

@@ -112,6 +112,18 @@ export const DEFAULTS = {
     inputChars: 6000,
     timeoutMs: 20000,
   },
+  /**
+   * Optional playback of intermediate progress notes spoken before tool calls
+   * (PostToolUse / PostInvocation). Opt-in; set `progress: true` or
+   * `progress: { enabled: true, ... }` in config.json. Always uses the fast
+   * direct path (Jev/rules -> Drama, no LLM summary) and yields to Stop replies.
+   */
+  progress: {
+    enabled: false,
+    cooldownMs: 4000,
+    skipWhilePlaying: true,
+    maxChars: 140,
+  },
   player: /** @type {string[] | null} */ (null),
   /** voice.js make: the caption that designs the voice and the neutral line it reads (no tags). */
   make: {
@@ -175,9 +187,28 @@ export function loadConfig(
   };
   const make = { ...DEFAULTS.make, ...(user.make ?? {}) };
   const spoken = { ...DEFAULTS.spoken, ...(user.spoken ?? {}) };
+  const rawProgress = /** @type {unknown} */ (user.progress);
+  const progress =
+    typeof rawProgress === 'boolean'
+      ? { ...DEFAULTS.progress, enabled: rawProgress }
+      : rawProgress === null || rawProgress === undefined
+        ? { ...DEFAULTS.progress }
+        : {
+            ...DEFAULTS.progress,
+            .../** @type {Partial<typeof DEFAULTS.progress>} */ (rawProgress),
+          };
   const speech =
     platform === 'win32' ? SPEECH_DEFAULT.win32 : SPEECH_DEFAULT.posix;
-  const config = { ...DEFAULTS, speech, ...user, style, tagger, make, spoken };
+  const config = {
+    ...DEFAULTS,
+    speech,
+    ...user,
+    style,
+    tagger,
+    make,
+    spoken,
+    progress,
+  };
   config.speech =
     config.speech.includes('/') || config.speech.includes('\\')
       ? resolvePath(config.speech, dir, home)
