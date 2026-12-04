@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
-import { handleStop, replyOf } from '../hook.js';
+import { handleStop, lastReplyFromAgyTranscript, replyOf } from '../hook.js';
 
 const config = { maxChars: 600, chunkChars: 80, port: 8199 };
 const japanese = 'できたよ、おじさん。テストも全部通ったの。';
@@ -46,8 +49,72 @@ describe('replyOf', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  test('should read the Antigravity transcript on normal completion and skip canceled/errored stops', () => {
+    const readAgy = vi.fn(() => japanese);
+    expect(
+      replyOf(
+        {
+          harness: 'agy',
+          raw: {
+            transcriptPath: '/t/transcript.jsonl',
+            terminationReason: 'NO_TOOL_CALL',
+          },
+        },
+        vi.fn(),
+        readAgy
+      )
+    ).toBe(japanese);
+    expect(readAgy).toHaveBeenCalledWith('/t/transcript.jsonl');
+    expect(
+      replyOf(
+        {
+          harness: 'agy',
+          raw: {
+            transcriptPath: '/t/transcript.jsonl',
+            terminationReason: 'USER_CANCELED',
+          },
+        },
+        vi.fn(),
+        readAgy
+      )
+    ).toBeNull();
+  });
+
   test('should give null without raw input', () => {
     expect(replyOf({ harness: 'claude' }, vi.fn())).toBeNull();
+  });
+});
+
+describe('lastReplyFromAgyTranscript', () => {
+  test('should return the last final PLANNER_RESPONSE and skip tool-calling steps', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-agy-t-'));
+    try {
+      const compact = path.join(dir, 'transcript.jsonl');
+      const full = path.join(dir, 'transcript_full.jsonl');
+      fs.writeFileSync(
+        compact,
+        `${JSON.stringify({ type: 'PLANNER_RESPONSE', content: 'short' })}\n`
+      );
+      fs.writeFileSync(
+        full,
+        [
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            content: '進捗だよ',
+            tool_calls: [{ name: 'run_command' }],
+          }),
+          JSON.stringify({ type: 'PLANNER_RESPONSE', content: japanese }),
+          JSON.stringify({
+            type: 'PLANNER_RESPONSE',
+            content: '途中経過',
+            tool_calls: [{ name: 'read_file' }],
+          }),
+        ].join('\n') + '\n'
+      );
+      expect(lastReplyFromAgyTranscript(compact)).toBe(japanese);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
