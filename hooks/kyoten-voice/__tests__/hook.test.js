@@ -275,6 +275,58 @@ describe('progress transcripts', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('should join text and tool_use entries split by message id into one progress note', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-claude-split-'));
+    try {
+      const file = path.join(dir, 'session.jsonl');
+      fs.writeFileSync(
+        file,
+        [
+          {
+            type: 'assistant',
+            uuid: 'u-1',
+            message: {
+              id: 'm-1',
+              content: [{ type: 'text', text: 'コードを確認するね。' }],
+            },
+          },
+          {
+            type: 'assistant',
+            uuid: 'u-2',
+            message: {
+              id: 'm-1',
+              content: [{ type: 'tool_use', name: 'Read' }],
+            },
+          },
+          {
+            type: 'assistant',
+            uuid: 'u-3',
+            message: {
+              id: 'm-1',
+              content: [{ type: 'tool_use', name: 'Bash' }],
+            },
+          },
+          {
+            type: 'assistant',
+            uuid: 'u-4',
+            message: {
+              id: 'm-2',
+              content: [{ type: 'text', text: '最終返答。' }],
+            },
+          },
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join('\n') + '\n'
+      );
+      expect(lastProgressFromClaudeTranscript(file)).toEqual({
+        id: 'uuid:u-1',
+        text: 'コードを確認するね。',
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('handleProgress and handleEvent', () => {
