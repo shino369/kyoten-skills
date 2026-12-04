@@ -1,0 +1,100 @@
+# Whispered ASMR production guide
+
+Practical workflow for multi-minute Japanese whispered ASMR on speech.cpp. Use
+**Drama-3-Japanese `Q4_K`** when GPU/unified memory allows (~21 GiB) for the most natural
+close-mic breath, sighs, and steady timbre across long tracks; fall back to **Irodori-TTS** when
+memory or the MIT licence constrains the run.
+
+## 1. Cast and lock a whisper voice
+
+- **Audition in the target whisper style.** Generate 5–6 short takes (`--voice none`, seeds 1–6)
+  using a whispered ASMR caption and a clean 6–12 s line whose exact words are unambiguous. Drama
+  carries the close-mic breathiness and cadence directly from the reference clip, so casting from a
+  normal speaking take makes later whisper lines harder to keep soft.
+- **Lock the chosen take into a voice file:**
+
+  ```bash
+  speech voice "$M" pick.wav --transcript "<exact spoken words>" voice.voice.gguf
+  ```
+
+  - Put only the exact spoken words in `--transcript`—never include the leading `[caption]` or
+    inline `[...]` tags.
+  - On Windows PowerShell 5.1, passing Japanese `--transcript` strings directly on the command line
+    can mangle UTF-8; invoke `speech.exe` through a UTF-8 API such as Node's `execFileSync` (Win32
+    `CreateProcessW`) or a UTF-8 script wrapper.
+
+- **Drop the leading `[caption]` once the voice file is active.** Keep only short inline tags at
+  the start of each line to steer delivery.
+
+## 2. Write and chunk the script for whispers
+
+- **One short sentence per request, with at most 1–2 commas.** Even well under 80 characters, a
+  single sentence with three or more commas can reliably trigger early EOS right after a comma
+  across every seed (observed: a 36-character sentence with 3 commas cut off at the 2nd comma on
+  all 7 seeds; splitting it into two 1–2 clause requests succeeded on the first seed).
+- **Spell tricky kanji in hiragana and loanwords in katakana.** Drama can misread uncommon or
+  context-dependent kanji in quiet whispers without ASR catching it (for example, `労って` was
+  spoken as `にぎらって` instead of `ねぎらって`). Prefer hiragana for soft colloquial words
+  (`ねぎらって`, `ぎゅって`, `ゆっくり`, `よしよし`, `ふふっ`) and katakana for loanwords
+  (`バグ`, `パソコン`).
+- **Avoid dense consonant clusters.** Phrases like `パソコンもスマホも置いて` slur more easily in
+  breath-heavy whispers than simpler phrasing (`もうパソコンも閉じて`).
+- **For Irodori, avoid ultra-short lines.** Whispered lines around 10 characters or fewer can drift
+  from the voice file or add a short hallucinated tail word; combine them to ~15+ characters.
+- **Vary inline tags across beats** so a multi-minute script breathes naturally instead of droning:
+
+| Beat                    | Drama inline tags           | Irodori emoji |
+| ----------------------- | --------------------------- | ------------- |
+| Opening ear-whisper     | `[耳元で][囁き]`            | `👂`          |
+| Close breathy whisper   | `[耳元で][息多めに][囁き]`  | `👂😮‍💨`        |
+| Gentle reassurance      | `[優しく][囁き]`            | `👂🫶`        |
+| Playful teasing, giggle | `[くすくす笑い][囁き]`      | `👂🤭` / `😏` |
+| Soft sigh or pause      | `[吐息]` / `[一呼吸おいて]` | `😮‍💨` / `⏸️`   |
+| Sleepy wind-down        | `[眠そうに][囁き]`          | `👂😪`        |
+
+## 3. Generate, retry, and audit every segment
+
+- **Run one persistent `speech serve` with `--add-voice`.** Keeping the server warm avoids
+  reloading the model and caches the voice file's codec prompt across lines (~0.09–0.21 s first
+  audio on RTX 5090, ~0.3 s on M4 Pro after the first warm request).
+- **Save each accepted line as its own WAV** (`line-01.wav`, `line-02.wav`, …) so individual lines
+  can be re-rolled or split without regenerating the whole script.
+- **Fast automated triage before listening:**
+  - Reject takes where `X-Speech-Stop` is not `complete`, duration is `< 0.3 s`, or speaking rate
+    exceeds ~7–8 characters per second. Complete whispered ASMR typically runs **1.5–4 characters
+    per second**.
+  - Retry failed lines with distinct seeds (e.g. `3, 5, 7, 11, 13, 17, 19`). If 4–5 seeds still cut
+    off at the same comma or clause, **split the sentence** rather than burning more seeds.
+- **Always audit final takes by ear—treat ASR as a coarse filter only.** On soft whispers,
+  `qwen3-asr-0.6b` produces both false positives on cleanly pronounced words (mishearing whispered
+  `バグ` as `僕`, `囁いてて` as `支えてて`, or `ぎゅって` as `急って`) and false negatives on subtle
+  kanji misreadings or flat delivery. Listen to every kept clip before final assembly.
+
+## 4. Assemble the full track
+
+- **Keep the native format:** 44.1 kHz 16-bit mono for Drama, 48 kHz 16-bit mono for Irodori. Avoid
+  unnecessary resampling.
+- **Fade every clip edge (10–20 ms)** with a short linear or cosine fade-in and fade-out to remove
+  DC clicks and pops at splice points.
+- **Use varied, intentional silences between lines** instead of a fixed interval:
+  - `0.45–0.65 s` between tightly linked sentences or split clauses
+  - `0.9–1.3 s` between conversational beats
+  - `1.5–2.0 s` before a final goodnight or closing whisper
+- Splice with `ffmpeg` (`afade` + `concat`) when available, or parse/write standard 44-byte PCM WAV
+  headers directly in Node.js or Python's built-in `wave` module when `ffmpeg` is not installed.
+
+## 5. Optional: Cover video with a circular audio visualizer
+
+Whispered ASMR has low average RMS (~0.03–0.10), long silent pauses, and prominent breath/sibilant
+energy in 1–7 kHz, so naive linear-FFT visualizers look nearly flat or dead in the upper bands:
+
+- **Whisper-tuned spectrum normalization:** compute log-spaced bands across roughly **110 Hz–7.2
+  kHz** with a gentle upward high-frequency tilt. Normalize against the **95th–97th percentile of
+  active speech frames** (excluding silent pauses), blending ~75–80% per-band reference with
+  ~20–25% global reference so upper breath harmonics bloom alongside lower vocal warmth.
+- **Soft-knee compression and asymmetric smoothing:** compress normalized bands with `log1p` /
+  fractional power (`~0.8`) and smooth over time with a faster attack than release so bars respond
+  to soft whispers without jittering harshly during quiet passages.
+- **Clean compositing and playback compatibility:** render the visualizer supersampled (2×) inside
+  the cover art's open space (only updating the visualizer patch per frame for speed), and encode
+  to H.264 (`yuv420p`) + AAC at the native audio sample rate with `-movflags +faststart`.

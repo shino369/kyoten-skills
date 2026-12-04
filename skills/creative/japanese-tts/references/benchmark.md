@@ -87,8 +87,8 @@ file with its CUDA patch at RTFx 3.9 and 0.28 s first audio on an RTX 4090.
 Windows x64, RTX 5090 (32 GB), speech.cpp 0.11.4 official Vulkan build (`Vulkan0`, default flags,
 no `GGML_VK_DISABLE_*` needed), whispered Japanese ASMR takes after first-run shader compile:
 
-| Model                       | Load      | First audio | RTFx    | Notes                                          |
-| --------------------------- | --------- | ----------- | ------- | ---------------------------------------------- |
-| `irodori-tts-mf` F16        | 0.8–1.5 s | 0.10–0.11 s | 47–63   | Both `--voice none` and voice file             |
-| `irodori-tts` F16, 40 steps | 1.1 s     | 0.44–0.48 s | 17–18   | Voice file, 3-sentence ASMR                    |
-| Drama-3-Japanese `Q4_K`     | 5.6–6.7 s | 0.29–0.50 s | 3.0–3.3 | Full GPU, zero `not finite` errors; voice file |
+| Model                       | Load      | First audio | RTFx    | Notes                                                                                |
+| --------------------------- | --------- | ----------- | ------- | ------------------------------------------------------------------------------------ |
+| `irodori-tts-mf` F16        | 0.8–1.5 s | 0.10–0.11 s | 47–63   | Both `--voice none` and voice file                                                   |
+| `irodori-tts` F16, 40 steps | 1.1 s     | 0.44–0.48 s | 17–18   | Voice file, 3-sentence ASMR                                                          |
+| Drama-3-Japanese `Q4_K`     | 5.6–6.7 s | 0.09–0.50 s | 3.0–3.6 | Full GPU, zero `not finite` errors; 0.09–0.21 s warm cached voice via `speech serve` |

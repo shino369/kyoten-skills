@@ -39,9 +39,12 @@ about 27 GiB.
 ## Voice files
 
 `speech voice "$M" take.wav --transcript "<exact words>" name.voice.gguf`. The transcript must be
-the words spoken, without caption or tags. Several recordings or speakers: repeat `--transcript`
-and give `--speaker`. The first request in a voice processes its recordings (about 1–1.6 s to
-first audio), later ones reuse them (about 0.3 s); keep references short (10–15 s).
+the words spoken, without caption or tags. On Windows PowerShell 5.1, invoke `speech.exe` through
+a UTF-8 process API (such as Node's `execFileSync`) so Japanese `--transcript` strings are not
+mangled. Several recordings or speakers: repeat `--transcript` and give `--speaker`. The first
+request in a voice processes its recordings (about 1–1.6 s to first audio), later ones reuse them
+(about 0.3 s on M4 Pro, 0.09–0.21 s on RTX 5090); keep references short (6–15 s). For casting,
+chunking, and auditing multi-line whispered ASMR tracks, see [asmr.md](asmr.md).
 
 ## Smaller machines: small-IQ3_XXS
 

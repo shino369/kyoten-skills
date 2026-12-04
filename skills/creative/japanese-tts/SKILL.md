@@ -1,6 +1,6 @@
 ---
 name: japanese-tts
-description: Synthesize Japanese speech locally on the speech.cpp runtime (Apple Metal, Vulkan, or CPU; no Python) with Aratako/Drama-3-Japanese ("drama3ja", most expressive, for cute anime voices and whispered ASMR) or Aratako/Irodori-TTS (fast, small, MIT). Covers choosing a model from measured speed, memory, and completeness benchmarks; setup with checksum checks; voice captions, Drama inline tags such as [囁き] and Irodori emoji such as 👂; fixing one voice with a voice file; splitting long text; a local OpenAI-style streaming server; and fixes for cut-off, silent, or drifting output. Use when the user asks for Japanese TTS, voice lines, ASMR or whisper audio, an anime or character voice, real-time spoken replies, to set up or compare Drama-3-Japanese or Irodori-TTS, or when Japanese TTS output is cut off or changes voice.
+description: Synthesize Japanese speech locally on the speech.cpp runtime (Apple Metal, Vulkan, or CPU; no Python) with Aratako/Drama-3-Japanese ("drama3ja", most expressive, for cute anime voices and whispered ASMR) or Aratako/Irodori-TTS (fast, small, MIT). Covers choosing a model from measured speed, memory, and completeness benchmarks; setup with checksum checks; voice captions, Drama inline tags such as [囁き] and Irodori emoji such as 👂; fixing one voice with a voice file; splitting long text; producing multi-line whispered ASMR tracks and cover videos; a local OpenAI-style streaming server; and fixes for cut-off, silent, or drifting output. Use when the user asks for Japanese TTS, voice lines, ASMR or whisper audio, an anime or character voice, real-time spoken replies, to set up or compare Drama-3-Japanese or Irodori-TTS, or when Japanese TTS output is cut off or changes voice.
 ---
 
 # Japanese TTS on speech.cpp (Drama-3-Japanese, Irodori-TTS)
@@ -101,13 +101,15 @@ speech tts irodori-tts-mf --add-voice echan=echan-irodori.voice.gguf --voice ech
   recording at its pauses (`ffmpeg -i in.wav -af silencedetect=noise=-35dB:d=0.35 -f null -`),
   transcribe each part with `speech asr qwen3-asr-1.7b`, and keep the clear ones (10–15 s).
   Measured: the full 22 s sample with two misheard words cut off 5 of 15 takes; a clean 11 s span,
-  3 of 15.
+  3 of 15. On Windows PowerShell 5.1, invoke `speech voice` via a UTF-8 process API (such as Node's
+  `execFileSync`) so Japanese `--transcript` arguments are not mangled.
 - Recordings of a real person need their consent.
 
 ## Long text and cut-off takes
 
-- Drama: one sentence per request (cut at `。！？`, then `、` past about 80 characters), same
-  voice file each time. Measured: one 300-character request lost a third of its text; with a
+- Drama: one sentence per request (cut at `。！？`, then `、` past about 80 characters—and even
+  shorter sentences with 3+ commas can cut off on every seed until split into 1–2 clause requests),
+  same voice file each time. Measured: one 300-character request lost a third of its text; with a
   reference voice, 3 of 33 one-sentence requests came back empty, and another seed fixed 7 of 8
   retries.
 - Irodori: speech.cpp already speaks one sentence per request. It refuses a request predicted
@@ -116,8 +118,26 @@ speech tts irodori-tts-mf --add-voice echan=echan-irodori.voice.gguf --voice ech
   drift from the voice file or append a short hallucinated tail word (combine into a ~15+ character
   sentence or check with ASR).
 - Check every take and retry up to twice with another seed when it is under 0.3 s or runs above
-  8 characters per second (complete takes ran 2–5; whispers slowest). A long silence can hide a
-  cut: `speech asr qwen3-asr-0.6b out.wav` shows what was said.
+  8 characters per second (complete takes ran 2–5; whispers slowest, 1.5–4). A long silence can
+  hide a cut: `speech asr qwen3-asr-0.6b out.wav` shows what was said—but treat ASR as a coarse
+  filter on soft whispers (it can mishear clean whispered words and miss subtle kanji misreadings)
+  and audit final takes by ear.
+
+## Whispered ASMR
+
+Full production workflow (casting, script writing, per-line audit, assembly, and optional cover
+video visualizer): [references/asmr.md](references/asmr.md). Key rules:
+
+- Cast the reference voice **in whisper mode** (6–12 s, unambiguous words) so the voice file
+  carries close-mic breathiness; then drop the `[caption]` and steer each beat with inline tags
+  (`[耳元で][囁き]`, `[息多めに][囁き]`, `[優しく][囁き]`, `[くすくす笑い][囁き]`, `[吐息]`,
+  `[眠そうに][囁き]`).
+- Write uncommon or context-dependent kanji in hiragana (`労って` → `ねぎらって`) and avoid
+  tongue-twister consonant chains; split any line with 3+ commas if seeds cut off at the same
+  clause.
+- Keep `speech serve --add-voice` warm, save each accepted line as its own WAV, listen-audit every
+  kept clip, then splice at native sample rate with 10–20 ms edge fades and varied natural silences
+  (0.45–2.0 s).
 
 ## Serve and stream
 
@@ -147,7 +167,7 @@ curl -fsSN http://127.0.0.1:8199/v1/audio/speech -H 'Content-Type: application/j
 | `not finite` logits (Drama)                      | Update to speech.cpp 0.11.3+. Self-built CUDA is untested; use the official Vulkan, Metal, or CPU build. Still failing on Vulkan: `GGML_VK_DISABLE_F16=1 GGML_VK_DISABLE_COOPMAT=1 GGML_VK_DISABLE_COOPMAT2=1`.   |
 | Irodori: last sentence sounds like another voice | speech.cpp speaks Irodori one sentence per request; with `--voice none` each sentence draws a new voice, so a short last line (1–2 s) often differs. Always give a voice file for text of more than one sentence. |
 | Voice changes between clips                      | Use a voice file (above).                                                                                                                                                                                         |
-| Text missing, silence, stops early               | Shorter requests; retry with another seed; check with ASR (above).                                                                                                                                                |
+| Text missing, silence, stops early               | Shorter requests; retry with another seed; if 4–5 seeds cut off at the same comma, split into 1–2 clause requests ([references/asmr.md](references/asmr.md)); check with ASR and by ear.                          |
 | `general.file_type ... is 23`                    | The Drama IQ3 file needs a patched build: [references/drama3ja.md](references/drama3ja.md#smaller-machines-small-iq3_xxs).                                                                                        |
 | Slow; log says experts run on the CPU            | Drama does not fit the GPU. Free GPU memory, use IQ3, or use Irodori.                                                                                                                                             |
 | Need LoRA, watermark, or a fine-tune             | Not in speech.cpp for Irodori; use the official PyTorch runtime ([references/irodori.md](references/irodori.md#outside-speechcpp)).                                                                               |
