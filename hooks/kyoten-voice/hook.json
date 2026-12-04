@@ -6,5 +6,6 @@
   "hooks": [
     { "event": "stop", "run": ["node", "hook.js"] },
     { "event": "post_tool", "run": ["node", "hook.js"] }
-  ]
+  ],
+  "cli": ["node", "voice.js"]
 }

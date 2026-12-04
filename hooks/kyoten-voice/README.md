@@ -469,6 +469,17 @@ _(Or set `"style": { "tagger": "local" }` and `"spoken": { "writer": "local" }` 
 
 ## 7. Daily Usage
 
+With `kyoten plugin run` (works from any directory; `pnpm plugin run kyoten-voice …` inside the workspace):
+
+```bash
+kyoten plugin run kyoten-voice on                           # start speech serve (~24 GB VRAM/RAM)
+kyoten plugin run kyoten-voice status                       # engine state, active voice, tagger
+kyoten plugin run kyoten-voice test "おじさん、聞こえてる？"  # synthesize & play a line
+kyoten plugin run kyoten-voice off                          # stop playback + engine (frees VRAM)
+```
+
+Or run `voice.js` directly:
+
 ```bash
 node plugins/hooks/kyoten-voice/voice.js on                           # start speech serve (~24 GB VRAM/RAM)
 node plugins/hooks/kyoten-voice/voice.js status                       # engine state, active voice, tagger
