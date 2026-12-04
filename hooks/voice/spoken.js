@@ -9,7 +9,13 @@
 import os from 'node:os';
 import { redactSecrets } from '#utils/redact.js';
 import { toSpeech } from './speech.js';
-import { agentCommand, describeTag, postJson, runProcess } from './tag.js';
+import {
+  agentCommand,
+  describeTag,
+  postJson,
+  runAgy,
+  runProcess,
+} from './tag.js';
 
 /**
  * @typedef {import('./tag.js').Style} Style
@@ -21,12 +27,15 @@ import { agentCommand, describeTag, postJson, runProcess } from './tag.js';
  *   chunkChars: number,
  *   spoken: Spoken,
  *   style: Style | null,
- *   tagger?: { local?: { url: string } },
+ *   tagger?: { local?: { url: string }, agy?: { bin?: string, model?: string } },
  * }} SpokenConfig
  * @typedef {{ requests: string[], tags: (string | null)[] }} Part
  */
 
-const UNCAPPED = { maxChars: Number.MAX_SAFE_INTEGER, chunkChars: Number.MAX_SAFE_INTEGER };
+const UNCAPPED = {
+  maxChars: Number.MAX_SAFE_INTEGER,
+  chunkChars: Number.MAX_SAFE_INTEGER,
+};
 
 /**
  * Whether a reply, already shaped into requests, is long enough for the spoken version.
@@ -35,7 +44,9 @@ const UNCAPPED = { maxChars: Number.MAX_SAFE_INTEGER, chunkChars: Number.MAX_SAF
  * @param {SpokenConfig} config
  */
 export function needsSpoken(requests, config) {
-  return config.speak !== 'full' && requests.join('').length > config.spoken.minChars;
+  return (
+    config.speak !== 'full' && requests.join('').length > config.spoken.minChars
+  );
 }
 
 /**
@@ -100,7 +111,14 @@ export function cutInput(text, max) {
  * @param {number} maxChars the summary's length limit
  * @param {{ first: boolean, last: boolean }} [at] where the part is (chunks mode)
  */
-export function spokenPrompt(mode, style, part, previous, maxChars, at = { first: true, last: true }) {
+export function spokenPrompt(
+  mode,
+  style,
+  part,
+  previous,
+  maxChars,
+  at = { first: true, last: true }
+) {
   const tags = Object.entries(style.tags)
     .map(([tag, d]) => `${tag} ${describeTag(d)}`)
     .join('\n');
@@ -108,7 +126,9 @@ export function spokenPrompt(mode, style, part, previous, maxChars, at = { first
     mode === 'chunks'
       ? [
           'Say the main point of PART in one or two short sentences, as the speaker says it to the user.',
-          at.first ? "PART is the start of the reply: start with the reply's opening, cut to one short sentence." : '',
+          at.first
+            ? "PART is the start of the reply: start with the reply's opening, cut to one short sentence."
+            : '',
           at.last
             ? "PART is the end of the reply: end with the reply's closing remark, word for word when it is short (about 40 characters or less), else cut to one short sentence."
             : '',
@@ -121,9 +141,11 @@ export function spokenPrompt(mode, style, part, previous, maxChars, at = { first
     `You turn a coding assistant's reply into speech. Speaker: ${style.speaker ?? 'the assistant'}`,
     task,
     'Do not read code, commands, file paths, URLs, or table syntax aloud: say what they mean in a few words. Short names such as Jev or Haiku stay as they are.',
-    'One sentence per line, at most 80 characters each, every line starting with one tag from the list. Output only the lines.',
+    'One sentence per line, at most 50 characters each, every line starting with one tag from the list. Output only the lines.',
     `Tags:\n${tags}`,
-    previous ? `Previous part (context only, do not repeat it):\n${previous}` : '',
+    previous
+      ? `Previous part (context only, do not repeat it):\n${previous}`
+      : '',
     `PART:\n${part}`,
   ]
     .filter(Boolean)
@@ -144,9 +166,14 @@ export function parseSpoken(answer, style, limits) {
   const out = { requests: [], tags: [] };
   let total = 0;
   for (const line of answer.split(/\r?\n/)) {
-    const m = /** @type {RegExpMatchArray} */ (line.trim().match(/^(\[[^\]\n]+\])?\s*([\s\S]*)$/));
+    const m = /** @type {RegExpMatchArray} */ (
+      line.trim().match(/^(\[[^\]\n]+\])?\s*([\s\S]*)$/)
+    );
     const tag = m[1] && m[1] in style.tags ? m[1] : null;
-    for (const request of toSpeech(m[2], { maxChars: UNCAPPED.maxChars, chunkChars: limits.chunkChars })) {
+    for (const request of toSpeech(m[2], {
+      maxChars: UNCAPPED.maxChars,
+      chunkChars: limits.chunkChars,
+    })) {
       if (total + request.length > limits.maxChars) return out;
       out.requests.push(request);
       out.tags.push(tag);
@@ -194,17 +221,43 @@ async function write(prompt, config, style, deps) {
       await postJson(
         deps.fetch ?? fetch,
         `${url}/v1/chat/completions`,
-        { messages: [{ role: 'user', content: prompt }], temperature: 0.3, chat_template_kwargs: { enable_thinking: false } },
+        {
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.3,
+          chat_template_kwargs: { enable_thinking: false },
+        },
         {},
         timeoutMs
       )
     );
     return body?.choices?.[0]?.message?.content ?? '';
   }
+  if (
+    config.spoken.writer === 'agy' ||
+    (config.spoken.writer === 'agent' &&
+      deps.harness === 'agy' &&
+      !style.command?.length)
+  ) {
+    const result = await runAgy(prompt, config.tagger?.agy, {
+      env: deps.env ?? process.env,
+      timeoutMs,
+      run: deps.run,
+    });
+    if (result.code !== 0) {
+      throw new Error(
+        `${config.tagger?.agy?.bin ?? 'agy'} exit ${result.code}`
+      );
+    }
+    return result.stdout;
+  }
   const [cmd, args] = agentCommand(deps.harness, style);
   const result = await (deps.run ?? runProcess)(cmd, args, {
     input: prompt,
-    env: { ...(deps.env ?? process.env), KYOTEN_VOICE_TAGGER: '1' },
+    env: {
+      ...(deps.env ?? process.env),
+      KYOTEN_VOICE_TAGGER: '1',
+      KYOTEN_MEMORY_EXTRACT: '1',
+    },
     cwd: os.tmpdir(),
     timeoutMs,
   });
@@ -227,7 +280,8 @@ export function spokenParts(reply, config, deps) {
   const style = config.style;
   const { spoken } = config;
   const text = cutInput(redactSecrets(reply), spoken.inputChars);
-  const chunks = config.speak === 'chunks' ? chunkReply(text, spoken.chunkChars) : [text];
+  const chunks =
+    config.speak === 'chunks' ? chunkReply(text, spoken.chunkChars) : [text];
   let left = config.speak === 'chunks' ? config.maxChars : spoken.maxChars;
   /** @type {Promise<unknown>} */
   let previous = Promise.resolve();
@@ -236,13 +290,35 @@ export function spokenParts(reply, config, deps) {
       /** @type {Part} */
       let out = { requests: [], tags: [] };
       try {
-        const answer = await write(spokenPrompt(config.speak, style, chunk, chunks[i - 1] ?? '', spoken.maxChars, { first: i === 0, last: i === chunks.length - 1 }), config, style, deps);
-        out = parseSpoken(answer, style, { chunkChars: config.chunkChars, maxChars: left });
+        const answer = await write(
+          spokenPrompt(
+            config.speak,
+            style,
+            chunk,
+            chunks[i - 1] ?? '',
+            spoken.maxChars,
+            { first: i === 0, last: i === chunks.length - 1 }
+          ),
+          config,
+          style,
+          deps
+        );
+        out = parseSpoken(answer, style, {
+          chunkChars: config.chunkChars,
+          maxChars: left,
+        });
       } catch (error) {
-        deps.log?.(`spoken writer failed: ${error instanceof Error ? error.message : error}`);
+        deps.log?.(
+          `spoken writer failed: ${error instanceof Error ? error.message : error}`
+        );
       }
       if (out.requests.length === 0 && left > 0) {
-        const requests = firstSentences(chunk, Math.min(spoken.minChars, left), left, config.chunkChars);
+        const requests = firstSentences(
+          chunk,
+          Math.min(spoken.minChars, left),
+          left,
+          config.chunkChars
+        );
         out = { requests, tags: requests.map(() => null) };
       }
       left -= out.requests.join('').length;

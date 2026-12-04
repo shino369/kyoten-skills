@@ -317,11 +317,11 @@ and `speak` is not `"full"`. Shorter replies keep the section 5 path with the se
 
 **Modes** (`speak`), chosen with the user after a trial (section 13.3):
 
-| `speak`             | What is said                                                                                                                  |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `"summary"` (default) | One call for the whole reply: 3–5 sentences, at most `spoken.maxChars` (200) characters: the reply's opening, its main points and any question, and its closing remark. |
-| `"chunks"`          | The reply is cut into parts of about `spoken.chunkChars` (200) spoken characters at block boundaries; each part is said in 1–2 sentences, one call per part, made one after another in the background while earlier parts play. More detail, longer (about a third of the shaped text). |
-| `"full"`            | The section 5 path for every reply (the shaped text, capped at `maxChars`).                                                   |
+| `speak`               | What is said                                                                                                                                                                                                                                                                            |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"summary"` (default) | One call for the whole reply: 3–5 sentences, at most `spoken.maxChars` (200) characters: the reply's opening, its main points and any question, and its closing remark.                                                                                                                 |
+| `"chunks"`            | The reply is cut into parts of about `spoken.chunkChars` (200) spoken characters at block boundaries; each part is said in 1–2 sentences, one call per part, made one after another in the background while earlier parts play. More detail, longer (about a third of the shaped text). |
+| `"full"`              | The section 5 path for every reply (the shaped text, capped at `maxChars`).                                                                                                                                                                                                             |
 
 A part (chunks mode) is cut only between blocks: paragraphs, a fenced code block with its blank
 lines, a table. A block with nothing to speak (code only) stays with the part before it, so the
@@ -450,7 +450,7 @@ cost for a case the guard already fixes.
 
 ```json
 {
-  "speech": "~/.local/bin/speech",  // Windows default: ~/AppData/Local/Programs/speech.cpp/current/speech.exe
+  "speech": "~/.local/bin/speech", // Windows default: ~/AppData/Local/Programs/speech.cpp/current/speech.exe
   "model": "~/Models/drama-3-japanese/Drama-35B-A3B-Japanese-v3-Q4_K.gguf",
   "voiceFile": "voices/echan.voice.gguf",
   "port": 8199,
@@ -462,7 +462,14 @@ cost for a case the guard already fixes.
   "asrTimeoutMs": 2000,
   "packChars": 80,
   "speak": "summary",
-  "spoken": { "writer": "agent", "minChars": 200, "maxChars": 200, "chunkChars": 200, "inputChars": 6000, "timeoutMs": 15000 },
+  "spoken": {
+    "writer": "agent",
+    "minChars": 200,
+    "maxChars": 200,
+    "chunkChars": 200,
+    "inputChars": 6000,
+    "timeoutMs": 15000
+  },
   "style": {
     "tagger": "jev",
     "speaker": "… section 5.1 …",
@@ -568,7 +575,6 @@ Uses the `kyoten plugin` system (merged in kyoten #80).
   comparison would flag good takes. The user kept `speak: "summary"` as the default for this reason:
   3–5 sentences give Drama fewer chances to drop words than a chunked reply.
 
-
 - Spoken version: stream the writer's output and speak line 1 while line 2 is written
   (`claude -p --output-format stream-json --include-partial-messages`) if the 4–11 s wait is too
   long; whether `codex exec --json` streams text deltas is unchecked.
@@ -657,11 +663,11 @@ Codex's best or second tag.
 `tasks/voice-plugin-261204/scripts/chunk-trial.mjs` on three real replies; first audio includes
 the first take's check (section 6).
 
-| Reply (shaped chars)        | Full rewrite per part | 1–2 sentences per part (`chunks`) | One-call summary (`summary`) |
-| --------------------------- | --------------------- | --------------------------------- | ---------------------------- |
-| 237, a code-block diagram   | 107 s audio, 5.8 s    | 10 s, 7.8 s                       | 12 s, 4.0 s                  |
-| 515, 2 parts                | 96 s, 4.3 s           | 25 s, 5.3 s                       | 18 s, 6.5 s                  |
-| 1,287, a table, 4 parts     | not run (too long)    | 65 s, 6.5 s                       | 18 s, 10.8 s (2 retries)     |
+| Reply (shaped chars)      | Full rewrite per part | 1–2 sentences per part (`chunks`) | One-call summary (`summary`) |
+| ------------------------- | --------------------- | --------------------------------- | ---------------------------- |
+| 237, a code-block diagram | 107 s audio, 5.8 s    | 10 s, 7.8 s                       | 12 s, 4.0 s                  |
+| 515, 2 parts              | 96 s, 4.3 s           | 25 s, 5.3 s                       | 18 s, 6.5 s                  |
+| 1,287, a table, 4 parts   | not run (too long)    | 65 s, 6.5 s                       | 18 s, 10.8 s (2 retries)     |
 
 The full rewrite was longer than the text (it verbalized the code block) and was dropped. Per-part
 summaries repeated a point across parts and once read a path; the one-call summary kept the

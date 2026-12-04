@@ -33,8 +33,11 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
  */
 export function replyOf(input, readTranscript) {
   const raw = input.raw ?? {};
-  if (typeof raw.last_assistant_message === 'string') return raw.last_assistant_message;
-  return input.harness === 'claude' ? (readTranscript(raw.transcript_path) ?? null) : null;
+  if (typeof raw.last_assistant_message === 'string')
+    return raw.last_assistant_message;
+  return input.harness === 'claude'
+    ? (readTranscript(raw.transcript_path) ?? null)
+    : null;
 }
 
 /**
@@ -49,13 +52,20 @@ export function replyOf(input, readTranscript) {
  * @returns {Promise<{ spoken: boolean, reason?: string }>}
  */
 export async function handleStop(input, config, deps) {
-  if (deps.env.KYOTEN_VOICE_TAGGER === '1') return { spoken: false, reason: 'tagger call' };
-  if (!(await deps.up(config.port))) return { spoken: false, reason: 'engine down' };
+  if (deps.env.KYOTEN_VOICE_TAGGER === '1')
+    return { spoken: false, reason: 'tagger call' };
+  if (!(await deps.up(config.port)))
+    return { spoken: false, reason: 'engine down' };
   const reply = replyOf(input, deps.readTranscript ?? lastReplyFromTranscript);
   if (!reply) return { spoken: false, reason: 'no reply' };
   const requests = toSpeech(reply, config);
-  if (requests.length === 0) return { spoken: false, reason: 'nothing to speak' };
-  deps.start({ requests, reply: redactSecrets(reply), harness: input.harness ?? 'claude' });
+  if (requests.length === 0)
+    return { spoken: false, reason: 'nothing to speak' };
+  deps.start({
+    requests,
+    reply: redactSecrets(reply),
+    harness: input.harness ?? 'claude',
+  });
   return { spoken: true };
 }
 
@@ -67,7 +77,10 @@ export async function handleStop(input, config, deps) {
  */
 /* c8 ignore start -- process entry point: spawns say.js; covered by a real session (plan step 5) */
 function startSay(job) {
-  const file = path.join(os.tmpdir(), `kyoten-voice-${crypto.randomUUID()}.json`);
+  const file = path.join(
+    os.tmpdir(),
+    `kyoten-voice-${crypto.randomUUID()}.json`
+  );
   fs.writeFileSync(file, JSON.stringify(job), { mode: 0o600 });
   const child = spawn(process.execPath, [path.join(DIR, 'say.js'), file], {
     detached: true,
@@ -81,10 +94,17 @@ async function main() {
   let text = '';
   for await (const chunk of process.stdin) text += chunk;
   const input = JSON.parse(text || '{}');
-  await handleStop(input, loadConfig(DIR), { up: engineUp, start: startSay, env: process.env });
+  await handleStop(input, loadConfig(DIR), {
+    up: engineUp,
+    start: startSay,
+    env: process.env,
+  });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   main().catch(() => {
     // fail open: the stop is never held up by speech
   });

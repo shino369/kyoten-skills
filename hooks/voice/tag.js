@@ -3,15 +3,37 @@
  *
  * Taggers, in the user's order of preference: "jev" (TypeSafe Jev, needs a key;
  * without one the agent is used), "agent" (the harness's own low-tier model,
- * headless), "local" (an OpenAI-compatible server such as llama-server), and
- * "rules" (keyword rules, also the fallback for every failure). A tagger only
- * selects from `style.tags`, so a reply cannot make it emit anything else.
+ * headless), "agy" (Antigravity CLI stream-json, e.g. gemini-4-hydrogen-low),
+ * "local" (an OpenAI-compatible server such as llama-server), and "rules"
+ * (keyword rules, also the fallback for every failure). A tagger only selects
+ * from `style.tags`, so a reply cannot make it emit anything else.
  */
 import { spawn as spawnChild, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 
 /** Keychain service name of the TypeSafe key on macOS. */
 export const KEYCHAIN_SERVICE = 'typesafe-api-key';
+
+/** Tool-free isolation settings for headless Antigravity (`agy`) calls. */
+export const AGY_ISOLATION_SETTINGS = JSON.stringify({
+  toolPermission: 'strict',
+  permissions: {
+    deny: [
+      'command(*)',
+      'write_file(*)',
+      'edit_file(*)',
+      'read_file(*)',
+      'view_file(*)',
+      'read_url(*)',
+      'execute_url(*)',
+      'search_web(*)',
+      'invoke_subagent(*)',
+      'mcp(*)',
+    ],
+  },
+});
 
 /**
  * @typedef {string | { covers?: string, not?: string }} TagDescription
@@ -24,7 +46,14 @@ export const KEYCHAIN_SERVICE = 'typesafe-api-key';
  *   command?: string[],
  *   timeoutMs?: number,
  * }} Style
- * @typedef {{ style: Style | null, tagger?: { jev?: { url: string, model: string }, local?: { url: string } } }} Config
+ * @typedef {{
+ *   style: Style | null,
+ *   tagger?: {
+ *     jev?: { url: string, model: string },
+ *     agy?: { bin?: string, model?: string },
+ *     local?: { url: string },
+ *   },
+ * }} Config
  * @typedef {{ code: number | null, stdout: string }} RunResult
  * @typedef {{ answers?: Record<string, { choice?: string } | undefined> }} JevResponse
  * @typedef {{ choices?: { message?: { content?: string } }[] }} ChatResponse
@@ -59,15 +88,23 @@ export function rulesTag(text, style) {
  * @param {typeof spawnSync} spawn
  * @returns {string | null}
  */
-export function readJevKey(env = process.env, platform = process.platform, spawn = spawnSync) {
+export function readJevKey(
+  env = process.env,
+  platform = process.platform,
+  spawn = spawnSync
+) {
   const fromEnv = env.TYPESAFE_API_KEY?.trim();
   if (fromEnv) return fromEnv;
   if (platform !== 'darwin') return null;
-  const result = spawn('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-w'], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-    timeout: 2000,
-  });
+  const result = spawn(
+    'security',
+    ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-w'],
+    {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2000,
+    }
+  );
   const key = result.status === 0 ? String(result.stdout ?? '').trim() : '';
   return key || null;
 }
@@ -77,12 +114,14 @@ export function readJevKey(env = process.env, platform = process.platform, spawn
  *
  * @param {Style} style
  * @param {string | null} key
- * @returns {'jev' | 'agent' | 'local' | 'rules'}
+ * @returns {'jev' | 'agent' | 'agy' | 'local' | 'rules'}
  */
 export function resolveTagger(style, key) {
   const chosen = style.tagger ?? 'jev';
   if (chosen === 'jev') return key ? 'jev' : 'agent';
-  if (chosen === 'agent' || chosen === 'local') return chosen;
+  if (chosen === 'agent' || chosen === 'agy' || chosen === 'local') {
+    return chosen;
+  }
   return 'rules';
 }
 
@@ -157,6 +196,41 @@ export function parseAgentAnswer(stdout, count, tags) {
 }
 
 /**
+ * Extract the final response text from Antigravity's `--output-format stream-json` NDJSON.
+ *
+ * @param {string} raw
+ * @returns {{ stdout: string, failed: boolean }}
+ */
+export function parseAgyStreamJson(raw) {
+  let result;
+  for (const entry of raw.split(/\r?\n/)) {
+    const line = entry.trim();
+    if (!line) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      parsed?.event === 'result' &&
+      parsed.result &&
+      typeof parsed.result === 'object'
+    ) {
+      result = parsed.result;
+    }
+  }
+  if (!result) return { stdout: raw, failed: false };
+  const response = typeof result.response === 'string' ? result.response : '';
+  const denied =
+    Array.isArray(result.denied_actions) && result.denied_actions.length > 0;
+  return {
+    stdout: response,
+    failed: result.status !== 'SUCCESS' || (!response && denied),
+  };
+}
+
+/**
  * The headless agent argv for a harness (prompt on stdin).
  *
  * @param {string} harness
@@ -165,24 +239,53 @@ export function parseAgentAnswer(stdout, count, tags) {
  */
 export function agentCommand(harness, style) {
   if (style.command?.length) return [style.command[0], style.command.slice(1)];
-  if (harness === 'codex')
+  if (harness === 'codex') {
     return [
       'codex',
-      ['exec', '-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="low"', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '-'],
+      [
+        'exec',
+        '-m',
+        'gpt-6-luna',
+        '-c',
+        'model_reasoning_effort="low"',
+        '--ephemeral',
+        '--skip-git-repo-check',
+        '--sandbox',
+        'read-only',
+        '-',
+      ],
     ];
+  }
   // An argument after --tools "" is read as the tool list, so the prompt goes on stdin.
   // User settings carry the login (e.g. Bedrock env); project settings, with the
   // workspace hooks, stay off, and the cwd is the temp folder.
   return [
     'claude',
-    ['-p', '--model', 'haiku', '--effort', 'low', '--tools', '', '--no-session-persistence', '--strict-mcp-config', '--setting-sources', 'user'],
+    [
+      '-p',
+      '--model',
+      'haiku',
+      '--effort',
+      'low',
+      '--tools',
+      '',
+      '--no-session-persistence',
+      '--strict-mcp-config',
+      '--setting-sources',
+      'user',
+    ],
   ];
 }
 
 /** @type {Run} */
 export const runProcess = (cmd, args, { input, env, cwd, timeoutMs }) =>
   new Promise((resolve) => {
-    const child = spawnChild(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const child = spawnChild(cmd, args, {
+      cwd,
+      env,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
     let stdout = '';
     const timer = setTimeout(() => child.kill(), timeoutMs);
     child.stdout.on('data', (chunk) => (stdout += chunk));
@@ -196,6 +299,51 @@ export const runProcess = (cmd, args, { input, env, cwd, timeoutMs }) =>
     });
     child.stdin.end(input);
   });
+
+/**
+ * Run a one-shot prompt through Antigravity CLI (`agy`) in tool-free stream-json mode.
+ *
+ * @param {string} prompt
+ * @param {{ bin?: string, model?: string } | undefined} agyConfig
+ * @param {{ env: NodeJS.ProcessEnv, cwd?: string, timeoutMs: number, run?: Run }} options
+ * @returns {Promise<RunResult>}
+ */
+export async function runAgy(prompt, agyConfig, options) {
+  const bin = agyConfig?.bin ?? 'agy';
+  const model = agyConfig?.model ?? 'gemini-4-hydrogen-low';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kyoten-voice-agy-'));
+  const settingsFile = path.join(dir, 'settings.json');
+  try {
+    fs.writeFileSync(settingsFile, AGY_ISOLATION_SETTINGS, { mode: 0o600 });
+    const args = [
+      '--model',
+      model,
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--disable-slash-commands',
+      '--settings',
+      settingsFile,
+    ];
+    const input = `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`;
+    const result = await (options.run ?? runProcess)(bin, args, {
+      input,
+      env: {
+        ...options.env,
+        KYOTEN_VOICE_TAGGER: '1',
+        KYOTEN_MEMORY_EXTRACT: '1',
+      },
+      cwd: options.cwd ?? os.tmpdir(),
+      timeoutMs: options.timeoutMs,
+    });
+    const parsed = parseAgyStreamJson(result.stdout);
+    const code = parsed.failed && result.code === 0 ? 1 : result.code;
+    return { code, stdout: parsed.stdout };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 /**
  * POST JSON with a deadline; throws on a network error, timeout, or HTTP error.
@@ -217,7 +365,8 @@ export async function postJson(fetchImpl, url, body, headers, timeoutMs) {
       body: JSON.stringify(body),
       signal: controller.signal,
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(url).host}`);
+    if (!res.ok)
+      throw new Error(`HTTP ${res.status} from ${new URL(url).host}`);
     return await res.json();
   } finally {
     clearTimeout(timer);
@@ -244,71 +393,132 @@ export async function pickTags(requests, config, deps) {
   const env = deps.env ?? process.env;
   const rules = () => requests.map((line) => rulesTag(line, style));
   const chosen = style.tagger ?? 'jev';
-  if (requests.length < 2 || chosen === 'rules') return { tags: rules(), tagger: 'rules' };
+  if (requests.length < 2 || chosen === 'rules') {
+    return { tags: rules(), tagger: 'rules' };
+  }
   const key = chosen === 'jev' ? (deps.readKey ?? readJevKey)(env) : null;
   const tagger = resolveTagger(style, key);
-  const timeoutMs = style.timeoutMs ?? 8000;
+  const timeoutMs = style.timeoutMs ?? 10000;
   /** @param {(string | null | undefined)[]} picks */
-  const merge = (picks) => requests.map((line, i) => (picks[i] && picks[i] in style.tags ? picks[i] : rulesTag(line, style)));
+  const merge = (picks) =>
+    requests.map((line, i) =>
+      picks[i] && picks[i] in style.tags ? picks[i] : rulesTag(line, style)
+    );
   try {
     if (tagger === 'jev') {
-      const jev = config.tagger?.jev ?? { url: 'https://api.typesafe.ai', model: 'jev-1.14.0' };
-      if (!/^https:\/\//.test(jev.url)) throw new Error('tagger.jev.url must be https://');
+      const jev = config.tagger?.jev ?? {
+        url: 'https://api.typesafe.ai',
+        model: 'jev-1.14.0',
+      };
+      if (!/^https:\/\//.test(jev.url)) {
+        throw new Error('tagger.jev.url must be https://');
+      }
       const body = /** @type {JevResponse | null} */ (
         await postJson(
-        deps.fetch ?? fetch,
-        `${jev.url}/v1/systemone`,
-        jevRequest(requests, style, jev.model),
-        { authorization: `Bearer ${key}` },
-        timeoutMs
-      )
+          deps.fetch ?? fetch,
+          `${jev.url}/v1/systemone`,
+          jevRequest(requests, style, jev.model),
+          { authorization: `Bearer ${key}` },
+          timeoutMs
+        )
       );
-      return { tags: merge(requests.map((_, i) => body?.answers?.[`line${i + 1}`]?.choice)), tagger };
+      return {
+        tags: merge(
+          requests.map((_, i) => body?.answers?.[`line${i + 1}`]?.choice)
+        ),
+        tagger,
+      };
     }
     if (tagger === 'local') {
       const url = config.tagger?.local?.url ?? 'http://127.0.0.1:8198';
-      const word = (/** @type {string} */ tag) => describeTag(style.tags[tag]).replace(/^covers /, '').split(/[,;:\s]/)[0];
+      const word = (/** @type {string} */ tag) =>
+        describeTag(style.tags[tag])
+          .replace(/^covers /, '')
+          .split(/[,;:\s]/)[0];
       const keys = Object.keys(style.tags);
       const body = /** @type {ChatResponse | null} */ (
         await postJson(
-        deps.fetch ?? fetch,
-        `${url}/v1/chat/completions`,
-        {
-          messages: [{ role: 'user', content: promptFor(requests, style, word) }],
-          temperature: 0,
-          chat_template_kwargs: { enable_thinking: false },
-          response_format: {
-            type: 'json_schema',
-            json_schema: {
-              name: 'tags',
-              schema: {
-                type: 'object',
-                properties: {
-                  tags: { type: 'array', minItems: requests.length, maxItems: requests.length, items: { enum: keys.map(word) } },
+          deps.fetch ?? fetch,
+          `${url}/v1/chat/completions`,
+          {
+            messages: [
+              { role: 'user', content: promptFor(requests, style, word) },
+            ],
+            temperature: 0,
+            chat_template_kwargs: { enable_thinking: false },
+            response_format: {
+              type: 'json_schema',
+              json_schema: {
+                name: 'tags',
+                schema: {
+                  type: 'object',
+                  properties: {
+                    tags: {
+                      type: 'array',
+                      minItems: requests.length,
+                      maxItems: requests.length,
+                      items: { enum: keys.map(word) },
+                    },
+                  },
+                  required: ['tags'],
                 },
-                required: ['tags'],
               },
             },
           },
-        },
-        {},
-        timeoutMs
-      )
+          {},
+          timeoutMs
+        )
       );
       /** @type {string[]} */
-      const words = JSON.parse(body?.choices?.[0]?.message?.content ?? '{}').tags ?? [];
-      return { tags: merge(words.map((w) => keys.find((tag) => word(tag) === w))), tagger };
+      const words =
+        JSON.parse(body?.choices?.[0]?.message?.content ?? '{}').tags ?? [];
+      return {
+        tags: merge(words.map((w) => keys.find((tag) => word(tag) === w))),
+        tagger,
+      };
+    }
+    if (
+      tagger === 'agy' ||
+      (tagger === 'agent' && deps.harness === 'agy' && !style.command?.length)
+    ) {
+      const result = await runAgy(
+        promptFor(requests, style),
+        config.tagger?.agy,
+        {
+          env,
+          timeoutMs,
+          run: deps.run,
+        }
+      );
+      if (result.code !== 0) {
+        throw new Error(
+          `${config.tagger?.agy?.bin ?? 'agy'} exit ${result.code}`
+        );
+      }
+      return {
+        tags: merge(
+          parseAgentAnswer(result.stdout, requests.length, style.tags)
+        ),
+        tagger,
+      };
     }
     const [cmd, args] = agentCommand(deps.harness, style);
     const result = await (deps.run ?? runProcess)(cmd, args, {
       input: promptFor(requests, style),
-      env: { ...env, KYOTEN_VOICE_TAGGER: '1' },
+      env: { ...env, KYOTEN_VOICE_TAGGER: '1', KYOTEN_MEMORY_EXTRACT: '1' },
       cwd: os.tmpdir(),
       timeoutMs,
     });
     if (result.code !== 0) throw new Error(`${cmd} exit ${result.code}`);
-    return { tags: merge(parseAgentAnswer(result.stdout, requests.length, style.tags)), tagger };
+    return {
+      tags: merge(parseAgentAnswer(result.stdout, requests.length, style.tags)),
+      tagger,
+    };
   } catch (error) {
-    return { tags: rules(), tagger, error: error instanceof Error ? error.message : String(error) };
+    return {
+      tags: rules(),
+      tagger,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }

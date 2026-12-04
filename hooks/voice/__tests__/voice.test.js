@@ -1,20 +1,43 @@
+import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import { DEFAULTS } from '../config.js';
-import { candidateRequests, engineArgs, localArgs, pickArgs, startEngine, statusLines, stopEngine, wavFile } from '../voice.js';
+import {
+  candidateRequests,
+  engineArgs,
+  localArgs,
+  pickArgs,
+  startEngine,
+  statusLines,
+  stopEngine,
+  wavFile,
+} from '../voice.js';
 
 const config = {
   ...DEFAULTS,
   speech: '/bin/speech',
   model: '/m/drama.gguf',
   voiceFile: '/plug/voices/echan.voice.gguf',
-  tagger: { ...DEFAULTS.tagger, local: { ...DEFAULTS.tagger.local, model: '/m/qwen.gguf' } },
+  tagger: {
+    ...DEFAULTS.tagger,
+    local: { ...DEFAULTS.tagger.local, model: '/m/qwen.gguf' },
+  },
 };
 
 describe('engineArgs', () => {
   test('should serve the model and the check ASR on loopback with the voice file when it exists', () => {
     expect(engineArgs(config, true)).toEqual([
       '/bin/speech',
-      ['serve', '/m/drama.gguf', 'qwen3-asr-0.6b', '--host', '127.0.0.1', '--port', '8199', '--add-voice', 'echan=/plug/voices/echan.voice.gguf'],
+      [
+        'serve',
+        '/m/drama.gguf',
+        'qwen3-asr-0.6b',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '8199',
+        '--add-voice',
+        'echan=/plug/voices/echan.voice.gguf',
+      ],
     ]);
   });
 
@@ -40,12 +63,27 @@ describe('localArgs', () => {
   test('should start llama-server on loopback at the port of tagger.local.url', () => {
     expect(localArgs(config)).toEqual([
       'llama-server',
-      ['-m', '/m/qwen.gguf', '--host', '127.0.0.1', '--port', '8198', '-c', '8192'],
+      [
+        '-m',
+        '/m/qwen.gguf',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '8198',
+        '-c',
+        '8192',
+      ],
     ]);
   });
 
   test('should refuse a non-loopback url', () => {
-    const remote = { ...config, tagger: { ...config.tagger, local: { ...config.tagger.local, url: 'http://10.0.0.2:8198' } } };
+    const remote = {
+      ...config,
+      tagger: {
+        ...config.tagger,
+        local: { ...config.tagger.local, url: 'http://10.0.0.2:8198' },
+      },
+    };
     expect(() => localArgs(remote)).toThrow(/loopback/);
   });
 });
@@ -53,7 +91,12 @@ describe('localArgs', () => {
 describe('startEngine', () => {
   test('should do nothing when the engine already answers', async () => {
     const spawn = vi.fn();
-    const out = await startEngine(config, { up: async () => true, spawn, writePid: vi.fn(), exists: () => true });
+    const out = await startEngine(config, {
+      up: async () => true,
+      spawn,
+      writePid: vi.fn(),
+      exists: () => true,
+    });
     expect(out).toMatch(/already up/);
     expect(spawn).not.toHaveBeenCalled();
   });
@@ -64,8 +107,19 @@ describe('startEngine', () => {
     const writePid = vi.fn();
     let calls = 0;
     const up = async () => ++calls > 2;
-    const out = await startEngine(config, { up, spawn, writePid, exists: () => true, pollMs: 1, deadlineMs: 1000 });
-    expect(spawn).toHaveBeenCalledWith('/bin/speech', expect.any(Array), expect.objectContaining({ detached: true }));
+    const out = await startEngine(config, {
+      up,
+      spawn,
+      writePid,
+      exists: () => true,
+      pollMs: 1,
+      deadlineMs: 1000,
+    });
+    expect(spawn).toHaveBeenCalledWith(
+      '/bin/speech',
+      expect.any(Array),
+      expect.objectContaining({ detached: true })
+    );
     expect(writePid).toHaveBeenCalledWith('server.pid', 4321);
     expect(child.unref).toHaveBeenCalled();
     expect(out).toMatch(/up/);
@@ -97,8 +151,14 @@ describe('startEngine', () => {
 describe('stopEngine', () => {
   test('should stop playback, then the engine and local tagger only if they are ours', () => {
     const stop = vi.fn();
-    stopEngine('/state', { stop });
-    expect(stop.mock.calls.map((c) => c[0])).toEqual(['/state/say.pid', '/state/server.pid', '/state/tagger.pid']);
+    const claim = vi.fn();
+    stopEngine('/state', { stop, claim });
+    expect(claim).toHaveBeenCalledWith('/state');
+    expect(stop.mock.calls.map((c) => c[0])).toEqual([
+      path.join('/state', 'say.pid'),
+      path.join('/state', 'server.pid'),
+      path.join('/state', 'tagger.pid'),
+    ]);
     expect(stop.mock.calls[1][1]).toEqual({ say: ['speech'] });
     expect(stop.mock.calls[2][1]).toEqual({ say: ['llama-server'] });
   });
@@ -106,23 +166,44 @@ describe('stopEngine', () => {
 
 describe('statusLines', () => {
   test('should say which tagger runs and whether a key was found, never the key', () => {
-    const lines = statusLines(config, { up: true, key: 'secret-key', voiceFile: true }).join('\n');
+    const lines = statusLines(config, {
+      up: true,
+      key: 'secret-key',
+      voiceFile: true,
+    }).join('\n');
     expect(lines).toMatch(/engine: up/);
     expect(lines).toMatch(/tagger: jev \(key found\)/);
     expect(lines).not.toContain('secret-key');
   });
 
+  test('should show the agy model when tagger is agy', () => {
+    const agyConfig = { ...config, style: { ...config.style, tagger: 'agy' } };
+    const lines = statusLines(agyConfig, {
+      up: true,
+      key: null,
+      voiceFile: true,
+    }).join('\n');
+    expect(lines).toMatch(/tagger: agy \(gemini-4-hydrogen-low\)/);
+  });
+
   test('should show the agent fallback without a key', () => {
-    const lines = statusLines(config, { up: false, key: null, voiceFile: false }).join('\n');
+    const lines = statusLines(config, {
+      up: false,
+      key: null,
+      voiceFile: false,
+    }).join('\n');
     expect(lines).toMatch(/engine: down/);
     expect(lines).toMatch(/tagger: agent \(jev has no key/);
     expect(lines).toMatch(/voice file: missing/);
   });
 
   test('should show tags off when style is null', () => {
-    expect(statusLines({ ...config, style: null }, { up: true, key: null, voiceFile: true }).join('\n')).toMatch(
-      /tagger: off/
-    );
+    expect(
+      statusLines(
+        { ...config, style: null },
+        { up: true, key: null, voiceFile: true }
+      ).join('\n')
+    ).toMatch(/tagger: off/);
   });
 });
 
@@ -162,7 +243,7 @@ describe('pickArgs', () => {
       [
         'voice',
         '/m/drama.gguf',
-        '/plug/voices/candidates/take-4.wav',
+        path.join('/plug/voices', 'candidates', 'take-4.wav'),
         '--transcript',
         config.make.line,
         '/plug/voices/echan.voice.gguf',

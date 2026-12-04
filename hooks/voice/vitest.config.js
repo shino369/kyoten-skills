@@ -5,7 +5,9 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   // Keep Vite's cache out of the plugin folder, so kyoten plugin add copies only the plugin.
-  cacheDir: fileURLToPath(new URL('../../../node_modules/.vite/voice-plugin', import.meta.url)),
+  cacheDir: fileURLToPath(
+    new URL('../../../node_modules/.vite/voice-plugin', import.meta.url)
+  ),
   test: {
     root: fileURLToPath(new URL('.', import.meta.url)),
     environment: 'node',

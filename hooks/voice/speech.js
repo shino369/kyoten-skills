@@ -30,7 +30,7 @@ const LEADING_PUNCT = /^[\s：:・、，,。」』）)】］\]]+/;
 const TABLE_DELIMITER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/;
 /** Box-drawing walls, corners, and joints: rows of a drawn table or a file tree. Lone ─ stays (a Japanese dash). */
 const BOX_FRAME = /[│┃║├┤┬┴┼└┘┌┐┏┓┗┛┣┫┳┻╋╔╗╚╝╠╣╦╩╬]/;
-const PICTOGRAPHS =/[\p{Extended_Pictographic}♡♢♤♧️‍]/gu;
+const PICTOGRAPHS = /[\p{Extended_Pictographic}♡♢♤♧️‍]/gu;
 
 /**
  * Share of letters that are kana or kanji; 0 when there are no letters.
@@ -61,7 +61,8 @@ function stripMarkup(text) {
   for (const line of text.split(/\r?\n/)) {
     const open = line.match(/^\s*(`{3,}|~{3,})/);
     if (fence) {
-      if (open && open[1][0] === fence[0] && open[1].length >= fence.length) fence = null;
+      if (open && open[1][0] === fence[0] && open[1].length >= fence.length)
+        fence = null;
       continue;
     }
     if (open) {
@@ -80,36 +81,49 @@ function stripMarkup(text) {
   }
   // Inline code first: a secret-like `TOKEN=value` inside it must not eat the closing
   // backtick, or every later pair flips and prose is dropped while code is read.
-  const prose = kept.join('\n').replace(/`+([^`\n]*)`+([ \t]*[はがをでにともへ])?/g, (_, code, particle = '') => {
-    const word = code.trim().replace(/^["']|["']$/g, '');
-    // A Japanese particle makes the command part of the sentence.
-    const spoken = particle ? SPOKEN_CHECKS.get(word.replace(/[ \t]+/g, ' ')) : undefined;
-    return `${spoken ?? (SHORT_CODE.test(word) ? word : ' ')}${particle}`;
-  });
-  return redactSecrets(prose)
-    .split(REDACTED)
-    .join(' ')
-    .replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/https?:\/\/[^\s()（）「」、。]+/g, ' ')
-    .replace(/(?:~|\.{1,2})?\/?[\w.-]+(?:\/[\w.-]+)+(?::\d+(?::\d+)?)?/g, (path) =>
-      /[A-Za-z]/.test(path) ? ' ' : path
-    )
-    .replace(/\b[\w-]+\.[a-z]{1,5}:\d+\b/gi, ' ')
-    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, '')
-    .replace(/(\*\*|~~|\*)(?=\S)([^\n]*?\S)\1/g, '$2')
-    .replace(new RegExp(`(?:${PICTOGRAPHS.source})+[ \\t]+`, 'gu'), '\n')
-    // A heart ends the persona's sentence: "終わったよ♡手で" would run together once it is dropped.
-    .replace(/(?<=[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー])[♡♥❤💕💖💗]+️?(?=[\p{L}\p{N}])/gu, '。')
-    .replace(PICTOGRAPHS, '')
-    // Forms Drama reads badly (measured, voice-plugin task s1): "#81" as a
-    // hashtag, "Q4_K_M" mumbled, a vowel-less word such as "pnpm" cut short.
-    .replace(/#(?=\d)/g, '')
-    .replace(/(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])/g, ' ')
-    .replace(/\b[bcdfghjklmnpqrstvwxz]{2,6}\b/g, (word) => word.toUpperCase())
-    .replace(/[（(「『[]\s*[）)」』\]]/g, '');
+  const prose = kept
+    .join('\n')
+    .replace(
+      /`+([^`\n]*)`+([ \t]*[はがをでにともへ])?/g,
+      (_, code, particle = '') => {
+        const word = code.trim().replace(/^["']|["']$/g, '');
+        // A Japanese particle makes the command part of the sentence.
+        const spoken = particle
+          ? SPOKEN_CHECKS.get(word.replace(/[ \t]+/g, ' '))
+          : undefined;
+        return `${spoken ?? (SHORT_CODE.test(word) ? word : ' ')}${particle}`;
+      }
+    );
+  return (
+    redactSecrets(prose)
+      .split(REDACTED)
+      .join(' ')
+      .replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/https?:\/\/[^\s()（）「」、。]+/g, ' ')
+      .replace(
+        /(?:~|\.{1,2})?\/?[\w.-]+(?:\/[\w.-]+)+(?::\d+(?::\d+)?)?/g,
+        (path) => (/[A-Za-z]/.test(path) ? ' ' : path)
+      )
+      .replace(/\b[\w-]+\.[a-z]{1,5}:\d+\b/gi, ' ')
+      .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, '')
+      .replace(/(\*\*|~~|\*)(?=\S)([^\n]*?\S)\1/g, '$2')
+      .replace(new RegExp(`(?:${PICTOGRAPHS.source})+[ \\t]+`, 'gu'), '\n')
+      // A heart ends the persona's sentence: "終わったよ♡手で" would run together once it is dropped.
+      .replace(
+        /(?<=[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー])[♡♥❤💕💖💗]+️?(?=[\p{L}\p{N}])/gu,
+        '。'
+      )
+      .replace(PICTOGRAPHS, '')
+      // Forms Drama reads badly (measured, voice-plugin task s1): "#81" as a
+      // hashtag, "Q4_K_M" mumbled, a vowel-less word such as "pnpm" cut short.
+      .replace(/#(?=\d)/g, '')
+      .replace(/(?<=[A-Za-z0-9])_(?=[A-Za-z0-9])/g, ' ')
+      .replace(/\b[bcdfghjklmnpqrstvwxz]{2,6}\b/g, (word) => word.toUpperCase())
+      .replace(/[（(「『[]\s*[）)」』\]]/g, '')
+  );
 }
 
 /**
@@ -152,7 +166,13 @@ export function splitRequests(text, chunkChars) {
     .split(/\n+/)
     .flatMap(sentencesOf)
     .flatMap((part) => part.split(/(?<=[.!?])\s+/))
-    .map((s) => s.replace(/\s+/g, ' ').replace(LEADING_PUNCT, '').replace(COUNTER_SPACE, '').trim())
+    .map((s) =>
+      s
+        .replace(/\s+/g, ' ')
+        .replace(LEADING_PUNCT, '')
+        .replace(COUNTER_SPACE, '')
+        .trim()
+    )
     .filter((s) => /[\p{L}\p{N}]/u.test(s));
   return sentences.flatMap((sentence) => {
     if (sentence.length <= chunkChars) return [sentence];
@@ -160,7 +180,8 @@ export function splitRequests(text, chunkChars) {
     const out = [];
     for (const piece of pieces) {
       const last = out.length - 1;
-      if (last >= 0 && out[last].length + piece.length <= chunkChars) out[last] += piece;
+      if (last >= 0 && out[last].length + piece.length <= chunkChars)
+        out[last] += piece;
       else out.push(piece);
     }
     return out.map((s) => s.trim()).filter(Boolean);

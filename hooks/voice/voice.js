@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * voice.js on | off | status | stop | test "<text>" | make [--pick N]   (design §4, §8)
+ * voice.js on | off | status | stop | test [--harness H] "<text>" | make [--pick N]   (design §4, §8)
  *
  * The engine (speech serve, about 21 GB) runs only when the user turns it on;
  * the Stop hook never starts it. With style.tagger "local", `on` also starts
@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './config.js';
-import { stopRecorded } from './proc.js';
+import { claimGeneration, stopRecorded } from './proc.js';
 import { toSpeech } from './speech.js';
 import { readJevKey, resolveTagger } from './tag.js';
 
@@ -29,7 +29,15 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
  * @returns {[string, string[]]}
  */
 export function engineArgs(config, hasVoice) {
-  const args = ['serve', config.model, ...(config.asr ? [config.asr] : []), '--host', '127.0.0.1', '--port', String(config.port)];
+  const args = [
+    'serve',
+    config.model,
+    ...(config.asr ? [config.asr] : []),
+    '--host',
+    '127.0.0.1',
+    '--port',
+    String(config.port),
+  ];
   if (hasVoice) args.push('--add-voice', `${config.voice}=${config.voiceFile}`);
   return [config.speech, args];
 }
@@ -40,10 +48,23 @@ export function engineArgs(config, hasVoice) {
  */
 export function localArgs(config) {
   const url = new URL(config.tagger.local.url);
-  if (!LOOPBACK.has(url.hostname)) throw new Error(`tagger.local.url must be a loopback address, not ${url.hostname}`);
+  if (!LOOPBACK.has(url.hostname)) {
+    throw new Error(
+      `tagger.local.url must be a loopback address, not ${url.hostname}`
+    );
+  }
   return [
     config.tagger.local.server,
-    ['-m', config.tagger.local.model, '--host', '127.0.0.1', '--port', url.port || '80', '-c', '8192'],
+    [
+      '-m',
+      config.tagger.local.model,
+      '--host',
+      '127.0.0.1',
+      '--port',
+      url.port || '80',
+      '-c',
+      '8192',
+    ],
   ];
 }
 
@@ -63,10 +84,16 @@ export function localArgs(config) {
  */
 export async function startEngine(config, deps) {
   const hasVoice = deps.exists(config.voiceFile);
-  const note = hasVoice ? '' : ` (no voice file at ${config.voiceFile}: run voice.js make)`;
+  const note = hasVoice
+    ? ''
+    : ` (no voice file at ${config.voiceFile}: run voice.js make)`;
   if (await deps.up()) return `engine already up on port ${config.port}${note}`;
   const [cmd, args] = engineArgs(config, hasVoice);
-  const child = deps.spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+  const child = deps.spawn(cmd, args, {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
   if (child.pid) deps.writePid('server.pid', child.pid);
   child.unref();
   const deadline = Date.now() + (deps.deadlineMs ?? 180_000);
@@ -78,13 +105,16 @@ export async function startEngine(config, deps) {
 }
 
 /**
- * Stop playback, then the engine and the local tagger when they are still ours.
+ * Stop playback (advancing generation so any waiting say.js exits), then the
+ * engine and the local tagger when they are still ours.
  *
  * @param {string} stateDir
- * @param {{ stop?: typeof stopRecorded }} [deps]
+ * @param {{ stop?: typeof stopRecorded, claim?: typeof claimGeneration }} [deps]
  */
 export function stopEngine(stateDir, deps = {}) {
   const stop = deps.stop ?? stopRecorded;
+  if (deps.claim) deps.claim(stateDir);
+  else if (!deps.stop) claimGeneration(stateDir);
   stop(path.join(stateDir, 'say.pid'), { say: ['say.js'], player: ['ffplay'] });
   stop(path.join(stateDir, 'server.pid'), { say: ['speech'] });
   stop(path.join(stateDir, 'tagger.pid'), { say: ['llama-server'] });
@@ -100,8 +130,14 @@ export function statusLines(config, facts) {
   if (config.style) {
     const used = resolveTagger(config.style, facts.key);
     if (used === 'jev') tagger = 'jev (key found)';
-    else if (config.style.tagger === 'jev' || config.style.tagger === undefined) tagger = `${used} (jev has no key: set TYPESAFE_API_KEY or the Keychain item)`;
-    else tagger = used;
+    else if (used === 'agy') {
+      tagger = `agy (${config.tagger?.agy?.model ?? 'gemini-4-hydrogen-low'})`;
+    } else if (
+      config.style.tagger === 'jev' ||
+      config.style.tagger === undefined
+    ) {
+      tagger = `${used} (jev has no key: set TYPESAFE_API_KEY or the Keychain item)`;
+    } else tagger = used;
   }
   return [
     `engine: ${facts.up ? 'up' : 'down'} (port ${config.port}, ${path.basename(config.model)})`,
@@ -152,7 +188,8 @@ export function candidateRequests(config) {
 }
 
 /** @param {VoiceConfig} config */
-const candidatesDir = (config) => path.join(path.dirname(config.voiceFile), 'candidates');
+const candidatesDir = (config) =>
+  path.join(path.dirname(config.voiceFile), 'candidates');
 
 /**
  * `speech voice` argv that turns the picked take into the voice file; the
@@ -163,7 +200,9 @@ const candidatesDir = (config) => path.join(path.dirname(config.voiceFile), 'can
  * @returns {[string, string[]]}
  */
 export function pickArgs(config, pick) {
-  if (!Number.isInteger(pick) || pick < 1 || pick > CANDIDATES) throw new Error(`pick a take from 1 to ${CANDIDATES}`);
+  if (!Number.isInteger(pick) || pick < 1 || pick > CANDIDATES) {
+    throw new Error(`pick a take from 1 to ${CANDIDATES}`);
+  }
   return [
     config.speech,
     [
@@ -181,7 +220,9 @@ export function pickArgs(config, pick) {
 /** @param {number} port */
 export async function engineUp(port) {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/v1/models`, { signal: AbortSignal.timeout(300) });
+    const res = await fetch(`http://127.0.0.1:${port}/v1/models`, {
+      signal: AbortSignal.timeout(300),
+    });
     return res.ok;
   } catch {
     return false;
@@ -199,11 +240,21 @@ function writePid(name, pid) {
  *
  * @param {string[]} requests
  * @param {string} reply the text as given, for the spoken version of a long one
+ * @param {string} [harness]
  */
-function sayNow(requests, reply) {
-  const job = path.join(os.tmpdir(), `kyoten-voice-${crypto.randomUUID()}.json`);
-  fs.writeFileSync(job, JSON.stringify({ requests, reply, harness: 'claude' }), { mode: 0o600 });
-  return spawnSync(process.execPath, [path.join(DIR, 'say.js'), job], { stdio: 'inherit' }).status ?? 1;
+function sayNow(requests, reply, harness = 'claude') {
+  const job = path.join(
+    os.tmpdir(),
+    `kyoten-voice-${crypto.randomUUID()}.json`
+  );
+  fs.writeFileSync(job, JSON.stringify({ requests, reply, harness }), {
+    mode: 0o600,
+  });
+  return (
+    spawnSync(process.execPath, [path.join(DIR, 'say.js'), job], {
+      stdio: 'inherit',
+    }).status ?? 1
+  );
 }
 
 async function main() {
@@ -220,10 +271,16 @@ async function main() {
     );
     if (config.style?.tagger === 'local') {
       const [cmd, args] = localArgs(config);
-      const child = spawnChild(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+      const child = spawnChild(cmd, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
       if (child.pid) writePid('tagger.pid', child.pid);
       child.unref();
-      console.log(`local tagger starting: ${cmd} on ${config.tagger.local.url}`);
+      console.log(
+        `local tagger starting: ${cmd} on ${config.tagger.local.url}`
+      );
     }
     return 0;
   }
@@ -233,17 +290,35 @@ async function main() {
     return 0;
   }
   if (command === 'stop') {
-    stopRecorded(path.join(STATE_DIR, 'say.pid'), { say: ['say.js'], player: ['ffplay'] });
+    claimGeneration(STATE_DIR);
+    stopRecorded(path.join(STATE_DIR, 'say.pid'), {
+      say: ['say.js'],
+      player: ['ffplay'],
+    });
     return 0;
   }
   if (command === 'status') {
-    const key = config.style?.tagger === 'jev' || config.style?.tagger === undefined ? readJevKey() : null;
-    const lines = statusLines(config, { up: await engineUp(config.port), key, voiceFile: fs.existsSync(config.voiceFile) });
+    const key =
+      config.style?.tagger === 'jev' || config.style?.tagger === undefined
+        ? readJevKey()
+        : null;
+    const lines = statusLines(config, {
+      up: await engineUp(config.port),
+      key,
+      voiceFile: fs.existsSync(config.voiceFile),
+    });
     console.log(lines.join('\n'));
     return 0;
   }
   if (command === 'test') {
-    const requests = toSpeech(rest.join(' '), config);
+    let harness = 'claude';
+    const textArgs = [...rest];
+    if (textArgs[0] === '--harness' && textArgs[1]) {
+      harness = textArgs[1];
+      textArgs.splice(0, 2);
+    }
+    const text = textArgs.join(' ');
+    const requests = toSpeech(text, config);
     if (requests.length === 0) {
       console.error('nothing to speak (empty, or under 20% Japanese)');
       return 1;
@@ -252,14 +327,18 @@ async function main() {
       console.error('engine is down: run voice.js on');
       return 1;
     }
-    return sayNow(requests, rest.join(' '));
+    return sayNow(requests, text, harness);
   }
   if (command === 'make') {
     if (rest[0] === '--pick') {
       const [cmd, args] = pickArgs(config, Number(rest[1]));
       fs.mkdirSync(path.dirname(config.voiceFile), { recursive: true });
       const status = spawnSync(cmd, args, { stdio: 'inherit' }).status ?? 1;
-      if (status === 0) console.log(`voice file: ${config.voiceFile}\nreload it: voice.js off && voice.js on`);
+      if (status === 0) {
+        console.log(
+          `voice file: ${config.voiceFile}\nreload it: voice.js off && voice.js on`
+        );
+      }
       return status;
     }
     if (!(await engineUp(config.port))) {
@@ -269,11 +348,14 @@ async function main() {
     const dir = candidatesDir(config);
     fs.mkdirSync(dir, { recursive: true });
     for (const body of candidateRequests(config)) {
-      const res = await fetch(`http://127.0.0.1:${config.port}/v1/audio/speech`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      const res = await fetch(
+        `http://127.0.0.1:${config.port}/v1/audio/speech`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }
+      );
       if (!res.ok) throw new Error(`engine HTTP ${res.status}`);
       const rate = Number(res.headers.get('x-sample-rate')) || 44100;
       const pcm = Buffer.from(await res.arrayBuffer());
@@ -281,14 +363,21 @@ async function main() {
       fs.writeFileSync(file, wavFile(pcm, rate));
       console.log(`${file}  ${(pcm.length / 2 / rate).toFixed(1)} s`);
     }
-    console.log(`listen to the takes, then: voice.js make --pick <1-${CANDIDATES}>`);
+    console.log(
+      `listen to the takes, then: voice.js make --pick <1-${CANDIDATES}>`
+    );
     return 0;
   }
-  console.error('usage: voice.js on | off | status | stop | test "<text>" | make [--pick N]');
+  console.error(
+    'usage: voice.js on | off | status | stop | test [--harness H] "<text>" | make [--pick N]'
+  );
   return 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   main().then(
     (code) => process.exit(code),
     (error) => {

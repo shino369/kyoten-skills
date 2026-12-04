@@ -4,6 +4,7 @@ import {
   describeTag,
   jevRequest,
   parseAgentAnswer,
+  parseAgyStreamJson,
   pickTags,
   readJevKey,
   resolveTagger,
@@ -50,14 +51,18 @@ describe('rulesTag', () => {
   });
 
   test('skips an invalid regular expression', () => {
-    expect(rulesTag('abc', { ...style, rules: [{ match: '(', tag: '[優しく]' }] })).toBe('[甘えるように]');
+    expect(
+      rulesTag('abc', { ...style, rules: [{ match: '(', tag: '[優しく]' }] })
+    ).toBe('[甘えるように]');
   });
 });
 
 describe('readJevKey', () => {
   test('prefers TYPESAFE_API_KEY', () => {
     const spawn = vi.fn();
-    expect(readJevKey({ TYPESAFE_API_KEY: ' k1 ' }, 'darwin', spawn)).toBe('k1');
+    expect(readJevKey({ TYPESAFE_API_KEY: ' k1 ' }, 'darwin', spawn)).toBe(
+      'k1'
+    );
     expect(spawn).not.toHaveBeenCalled();
   });
 
@@ -72,7 +77,9 @@ describe('readJevKey', () => {
   });
 
   test('returns null without a key', () => {
-    expect(readJevKey({}, 'darwin', () => ({ status: 44, stdout: '' }))).toBeNull();
+    expect(
+      readJevKey({}, 'darwin', () => ({ status: 44, stdout: '' }))
+    ).toBeNull();
     expect(readJevKey({}, 'win32', vi.fn())).toBeNull();
   });
 });
@@ -86,7 +93,8 @@ describe('resolveTagger', () => {
     expect(resolveTagger(style, null)).toBe('agent');
   });
 
-  test('keeps an explicit agent, local, or rules choice', () => {
+  test('keeps an explicit agent, agy, local, or rules choice', () => {
+    expect(resolveTagger({ ...style, tagger: 'agy' }, null)).toBe('agy');
     expect(resolveTagger({ ...style, tagger: 'local' }, null)).toBe('local');
     expect(resolveTagger({ ...style, tagger: 'rules' }, 'k')).toBe('rules');
   });
@@ -107,11 +115,15 @@ describe('jevRequest', () => {
   test('asks one choice per request with the line in its instructions', () => {
     const body = jevRequest(['えらいね。', '次は？'], style, 'jev-1.14.0');
     expect(body.model).toBe('jev-1.14.0');
-    expect(body.state).toEqual({ speaker: style.speaker, reply: ['えらいね。', '次は？'] });
+    expect(body.state).toEqual({
+      speaker: style.speaker,
+      reply: ['えらいね。', '次は？'],
+    });
     expect(Object.keys(body.questions)).toEqual(['line1', 'line2']);
     expect(body.questions.line2).toEqual({
       type: 'choice',
-      instructions: 'Which tone of voice fits the speaker saying this line from `reply`: 「次は？」',
+      instructions:
+        'Which tone of voice fits the speaker saying this line from `reply`: 「次は？」',
       criteria: style.tags,
     });
   });
@@ -119,8 +131,33 @@ describe('jevRequest', () => {
 
 describe('parseAgentAnswer', () => {
   test('reads one tag per numbered line and drops unknown tags', () => {
-    const out = parseAgentAnswer('1 [優しく]\n3 [怒って]\nnoise\n2 [心配そうに]', 3, style.tags);
+    const out = parseAgentAnswer(
+      '1 [優しく]\n3 [怒って]\nnoise\n2 [心配そうに]',
+      3,
+      style.tags
+    );
     expect(out).toEqual(['[優しく]', '[心配そうに]', null]);
+  });
+});
+
+describe('parseAgyStreamJson', () => {
+  test('extracts the final result response and flags non-SUCCESS status', () => {
+    const ok = [
+      JSON.stringify({ event: 'step_update', step_index: 0 }),
+      JSON.stringify({
+        event: 'result',
+        result: { status: 'SUCCESS', response: '1 [優しく]' },
+      }),
+    ].join('\n');
+    expect(parseAgyStreamJson(ok)).toEqual({
+      stdout: '1 [優しく]',
+      failed: false,
+    });
+    const bad = JSON.stringify({
+      event: 'result',
+      result: { status: 'ERROR', response: '' },
+    });
+    expect(parseAgyStreamJson(bad)).toEqual({ stdout: '', failed: true });
   });
 });
 
@@ -152,7 +189,9 @@ describe('agentCommand', () => {
   });
 
   test('uses style.command when set', () => {
-    expect(agentCommand('claude', { ...style, command: ['my-agent', '-q'] })).toEqual(['my-agent', ['-q']]);
+    expect(
+      agentCommand('claude', { ...style, command: ['my-agent', '-q'] })
+    ).toEqual(['my-agent', ['-q']]);
   });
 });
 
@@ -182,22 +221,47 @@ describe('pickTags', () => {
 
   test('refuses a non-https Jev URL and uses the rules', async () => {
     const fetch = vi.fn();
-    const bad = { ...config, tagger: { ...config.tagger, jev: { url: 'http://api.typesafe.ai', model: 'm' } } };
-    const out = await pickTags(requests, bad, { harness: 'claude', env: { TYPESAFE_API_KEY: 'k' }, fetch });
+    const bad = {
+      ...config,
+      tagger: {
+        ...config.tagger,
+        jev: { url: 'http://api.typesafe.ai', model: 'm' },
+      },
+    };
+    const out = await pickTags(requests, bad, {
+      harness: 'claude',
+      env: { TYPESAFE_API_KEY: 'k' },
+      fetch,
+    });
     expect(fetch).not.toHaveBeenCalled();
     expect(out.tags).toEqual(['[優しく]', '[心配そうに]', '[甘えるように]']);
     expect(out.error).toMatch(/https/);
   });
 
   test('falls back to the rules per line for a missing or unknown answer', async () => {
-    const fetch = vi.fn(async () => response({ answers: { line1: { choice: '[怒って]' }, line3: { choice: '[優しく]' } } }));
-    const out = await pickTags(requests, config, { harness: 'claude', env: { TYPESAFE_API_KEY: 'k' }, fetch });
+    const fetch = vi.fn(async () =>
+      response({
+        answers: {
+          line1: { choice: '[怒って]' },
+          line3: { choice: '[優しく]' },
+        },
+      })
+    );
+    const out = await pickTags(requests, config, {
+      harness: 'claude',
+      env: { TYPESAFE_API_KEY: 'k' },
+      fetch,
+    });
     expect(out.tags).toEqual(['[優しく]', '[心配そうに]', '[優しく]']);
   });
 
   test('uses the rules on an HTTP error, without the key in the error', async () => {
     const fetch = vi.fn(async () => response({ error: 'bad' }, 401));
-    const out = await pickTags(requests, config, { harness: 'claude', env: { TYPESAFE_API_KEY: 'secret-key' }, fetch });
+    const out = await pickTags(requests, config, {
+      harness: 'claude',
+      env: { TYPESAFE_API_KEY: 'secret-key' },
+      fetch,
+    });
     expect(out.tags).toEqual(['[優しく]', '[心配そうに]', '[甘えるように]']);
     expect(out.error).toMatch(/401/);
     expect(out.error).not.toContain('secret-key');
@@ -206,63 +270,148 @@ describe('pickTags', () => {
   test('uses the rules when the tagger passes timeoutMs', async () => {
     const fetch = vi.fn(
       (_url, init) =>
-        new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))))
+        new Promise((_, reject) =>
+          init.signal.addEventListener('abort', () =>
+            reject(new Error('aborted'))
+          )
+        )
     );
     const fast = { ...config, style: { ...style, timeoutMs: 20 } };
-    const out = await pickTags(requests, fast, { harness: 'claude', env: { TYPESAFE_API_KEY: 'k' }, fetch });
+    const out = await pickTags(requests, fast, {
+      harness: 'claude',
+      env: { TYPESAFE_API_KEY: 'k' },
+      fetch,
+    });
     expect(out.tags).toEqual(['[優しく]', '[心配そうに]', '[甘えるように]']);
     expect(out.error).toBeTruthy();
   });
 
   test('runs the agent with the prompt on stdin and KYOTEN_VOICE_TAGGER=1', async () => {
-    const run = vi.fn(async () => ({ code: 0, stdout: '1 [優しく]\n2 [心配そうに]\n3 [優しく]' }));
-    const out = await pickTags(requests, config, { harness: 'claude', env: {}, run, readKey: () => null });
+    const run = vi.fn(async () => ({
+      code: 0,
+      stdout: '1 [優しく]\n2 [心配そうに]\n3 [優しく]',
+    }));
+    const out = await pickTags(requests, config, {
+      harness: 'claude',
+      env: {},
+      run,
+      readKey: () => null,
+    });
     expect(out.tagger).toBe('agent');
     expect(out.tags).toEqual(['[優しく]', '[心配そうに]', '[優しく]']);
     const [cmd, , options] = run.mock.calls[0];
     expect(cmd).toBe('claude');
     expect(options.input).toContain('1 えらいね。');
-    expect(options.input).toContain('[甘えるように] covers usual sweet talk; not clear emotion');
+    expect(options.input).toContain(
+      '[甘えるように] covers usual sweet talk; not clear emotion'
+    );
     expect(options.env.KYOTEN_VOICE_TAGGER).toBe('1');
   });
 
   test('uses the rules when the agent exits non-zero', async () => {
     const run = vi.fn(async () => ({ code: 1, stdout: '' }));
-    const out = await pickTags(requests, config, { harness: 'codex', env: {}, run, readKey: () => null });
+    const out = await pickTags(requests, config, {
+      harness: 'codex',
+      env: {},
+      run,
+      readKey: () => null,
+    });
     expect(out.tags).toEqual(['[優しく]', '[心配そうに]', '[甘えるように]']);
     expect(out.error).toMatch(/exit 1/);
   });
 
   test('asks the local server with an enum of one-word keys', async () => {
     const fetch = vi.fn(async () =>
-      response({ choices: [{ message: { content: JSON.stringify({ tags: ['gentle', 'worried', 'usual'] }) } }] })
+      response({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({ tags: ['gentle', 'worried', 'usual'] }),
+            },
+          },
+        ],
+      })
     );
     const local = { ...config, style: { ...style, tagger: 'local' } };
-    const out = await pickTags(requests, local, { harness: 'claude', env: {}, fetch });
+    const out = await pickTags(requests, local, {
+      harness: 'claude',
+      env: {},
+      fetch,
+    });
     expect(out.tags).toEqual(['[優しく]', '[心配そうに]', '[甘えるように]']);
     const body = JSON.parse(fetch.mock.calls[0][1].body);
-    expect(fetch.mock.calls[0][0]).toBe('http://127.0.0.1:8198/v1/chat/completions');
-    expect(body.response_format.json_schema.schema.properties.tags.items.enum).toEqual(['usual', 'gentle', 'worried']);
+    expect(fetch.mock.calls[0][0]).toBe(
+      'http://127.0.0.1:8198/v1/chat/completions'
+    );
+    expect(
+      body.response_format.json_schema.schema.properties.tags.items.enum
+    ).toEqual(['usual', 'gentle', 'worried']);
     expect(body.temperature).toBe(0);
   });
 
   test('uses only the rules for the rules tagger or a one-request reply', async () => {
     const fetch = vi.fn();
     const rules = { ...config, style: { ...style, tagger: 'rules' } };
-    expect((await pickTags(requests, rules, { harness: 'claude', env: {}, fetch })).tags).toEqual([
-      '[優しく]',
-      '[心配そうに]',
-      '[甘えるように]',
-    ]);
-    expect((await pickTags(['えらいね。'], config, { harness: 'claude', env: { TYPESAFE_API_KEY: 'k' }, fetch })).tags).toEqual(['[優しく]']);
+    expect(
+      (await pickTags(requests, rules, { harness: 'claude', env: {}, fetch }))
+        .tags
+    ).toEqual(['[優しく]', '[心配そうに]', '[甘えるように]']);
+    expect(
+      (
+        await pickTags(['えらいね。'], config, {
+          harness: 'claude',
+          env: { TYPESAFE_API_KEY: 'k' },
+          fetch,
+        })
+      ).tags
+    ).toEqual(['[優しく]']);
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  test('runs agy in stream-json mode with hydrogen model when tagger is agy', async () => {
+    const run = vi.fn(async () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        event: 'result',
+        result: {
+          status: 'SUCCESS',
+          response: '1 [優しく]\n2 [心配そうに]\n3 [甘えるように]',
+        },
+      }),
+    }));
+    const agyCfg = {
+      ...config,
+      style: { ...style, tagger: 'agy' },
+      tagger: {
+        ...config.tagger,
+        agy: { bin: 'agy', model: 'gemini-4-hydrogen-low' },
+      },
+    };
+    const out = await pickTags(requests, agyCfg, {
+      harness: 'claude',
+      env: {},
+      run,
+    });
+    expect(out.tagger).toBe('agy');
+    expect(out.tags).toEqual(['[優しく]', '[心配そうに]', '[甘えるように]']);
+    const [cmd, args, options] = run.mock.calls[0];
+    expect(cmd).toBe('agy');
+    expect(args).toContain('gemini-4-hydrogen-low');
+    expect(args).toContain('stream-json');
+    expect(JSON.parse(options.input).event).toBe('user');
+    expect(options.env.KYOTEN_VOICE_TAGGER).toBe('1');
+    expect(options.env.KYOTEN_MEMORY_EXTRACT).toBe('1');
+  });
+
   test('returns no tags when style is null', async () => {
-    expect((await pickTags(requests, { ...config, style: null }, { harness: 'claude', env: {} })).tags).toEqual([
-      null,
-      null,
-      null,
-    ]);
+    expect(
+      (
+        await pickTags(
+          requests,
+          { ...config, style: null },
+          { harness: 'claude', env: {} }
+        )
+      ).tags
+    ).toEqual([null, null, null]);
   });
 });

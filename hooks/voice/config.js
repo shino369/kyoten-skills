@@ -9,24 +9,35 @@ import path from 'node:path';
 
 export const STYLE_DEFAULTS = {
   tagger: 'jev',
-  speaker: 'A cheeky but caring anime girl, talking to the user she helps with coding.',
+  speaker:
+    'A cheeky but caring anime girl, talking to the user she helps with coding.',
   tags: {
     '[甘えるように]': {
-      covers: 'her usual sweet, friendly way of talking: informing, asking, inviting, explaining',
+      covers:
+        'her usual sweet, friendly way of talking: informing, asking, inviting, explaining',
       not: 'lines with a clear emotion such as teasing, praise, pride, worry, or exasperation',
     },
-    '[優しく]': { covers: "praising the listener's effort or comforting them", not: 'praising herself' },
+    '[優しく]': {
+      covers: "praising the listener's effort or comforting them",
+      not: 'praising herself',
+    },
     '[からかうように]': {
-      covers: 'teasing or mocking the listener, pointing out their mistake playfully',
+      covers:
+        'teasing or mocking the listener, pointing out their mistake playfully',
       not: 'boasting about her own skill or result; sighing at a repeated problem',
     },
     '[呆れたように]': {
-      covers: 'exasperation or a sigh at the listener repeating a problem or ignoring advice',
+      covers:
+        'exasperation or a sigh at the listener repeating a problem or ignoring advice',
       not: 'light teasing about a single mistake',
     },
-    '[囁き]': { covers: 'whispering a secret or something intimate, close to the ear', not: 'normal-volume talk' },
+    '[囁き]': {
+      covers: 'whispering a secret or something intimate, close to the ear',
+      not: 'normal-volume talk',
+    },
     '[心配そうに]': {
-      covers: "worry or concern about a failure, error, or the listener's wellbeing",
+      covers:
+        "worry or concern about a failure, error, or the listener's wellbeing",
       not: 'comfort after the work is done',
     },
     '[得意げに]': {
@@ -44,11 +55,14 @@ export const STYLE_DEFAULTS = {
     { match: '失敗|落ちた|エラー', tag: '[心配そうに]' },
   ],
   firstWaitMs: 1000,
-  timeoutMs: 8000,
+  timeoutMs: 10000,
 };
 
 /** Where speech.cpp's installer puts the binary: install.sh on macOS and Linux, install.ps1 on Windows. */
-const SPEECH_DEFAULT = { posix: '~/.local/bin/speech', win32: '~/AppData/Local/Programs/speech.cpp/current/speech.exe' };
+const SPEECH_DEFAULT = {
+  posix: '~/.local/bin/speech',
+  win32: '~/AppData/Local/Programs/speech.cpp/current/speech.exe',
+};
 
 export const DEFAULTS = {
   speech: SPEECH_DEFAULT.posix,
@@ -57,36 +71,59 @@ export const DEFAULTS = {
   voice: 'echan',
   port: 8199,
   maxChars: 600,
-  chunkChars: 80,
   /**
-   * Sentences with the same tag are joined while a request is shorter than this (and within
-   * chunkChars): fewer takes sound more like one reply (the user's pick, 2026-12-04). 0: off.
+   * Max characters per synthesis request. Keeping takes <= 50 chars lowers
+   * Drama-3-Japanese early-EOS / dropped-word rates and reduces wait time.
    */
-  packChars: 80,
+  chunkChars: 50,
+  /**
+   * Sentences with the same tag are joined while a request is shorter than this
+   * (and within chunkChars). 0: off.
+   */
+  packChars: 45,
+  /**
+   * Keep the very first request short (unpacked beyond this) so first audio
+   * starts quickly while subsequent requests synthesize in the background. 0: off.
+   */
+  firstChunkChars: 35,
   /** Silence after each take: 250 ms sounded rushed and clipped; the user picked 500 ms (2026-12-04). */
   gapMs: 500,
   /** Silence before the first audio of a reply, so a Bluetooth output is awake for the first sound. */
   leadMs: 400,
+  /** Edge fade-in/out in milliseconds applied to each PCM take to prevent clicks at boundaries. */
+  fadeMs: 12,
   verifyTakes: true,
   /**
    * ASR model the engine also loads to check each take for lost words (design §6); null: off.
    * A check that takes longer than asrTimeoutMs gives no answer, and the take plays.
    */
   asr: /** @type {string | null} */ ('qwen3-asr-0.6b'),
-  asrTimeoutMs: 2000,
+  asrTimeoutMs: 3000,
+  /** Minimum normalized character length ratio (heard / expected) for takes >= 8 chars. */
+  asrMinCoverage: 0.65,
   /** Long replies (design §5.4): "summary" (one call), "chunks" (1-2 sentences per part), or "full" (read as shaped). */
   speak: 'summary',
-  spoken: { writer: 'agent', minChars: 200, maxChars: 200, chunkChars: 200, inputChars: 6000, timeoutMs: 15000 },
+  spoken: {
+    /** "agent" (follows harness), "agy" (Antigravity CLI stream-json), or "local" (llama-server). */
+    writer: 'agent',
+    minChars: 200,
+    maxChars: 200,
+    chunkChars: 200,
+    inputChars: 6000,
+    timeoutMs: 20000,
+  },
   player: /** @type {string[] | null} */ (null),
   /** voice.js make: the caption that designs the voice and the neutral line it reads (no tags). */
   make: {
-    caption: '若い女の子の、甘くてかわいいアニメ声。近い距離感で、やわらかく親しげに話している。',
+    caption:
+      '若い女の子の、甘くてかわいいアニメ声。近い距離感で、やわらかく親しげに話している。',
     line: 'おはよう。今日もいっしょにがんばろうね。わからないところがあったら、なんでも聞いてくれていいんだよ。',
   },
   /** @type {typeof STYLE_DEFAULTS | null} */
   style: STYLE_DEFAULTS,
   tagger: {
     jev: { url: 'https://api.typesafe.ai', model: 'jev-1.14.0' },
+    agy: { bin: 'agy', model: 'gemini-4-hydrogen-low' },
     local: {
       url: 'http://127.0.0.1:8198',
       server: 'llama-server',
@@ -114,24 +151,37 @@ function resolvePath(p, dir, home) {
  * @param {NodeJS.Platform} [platform]
  * @returns {VoiceConfig}
  */
-export function loadConfig(dir, read = (f, e) => fs.readFileSync(f, e), home = os.homedir(), platform = process.platform) {
+export function loadConfig(
+  dir,
+  read = (f, e) => fs.readFileSync(f, e),
+  home = os.homedir(),
+  platform = process.platform
+) {
   /** @type {Partial<VoiceConfig>} */
   let user = {};
   try {
     user = JSON.parse(read(path.join(dir, 'config.json'), 'utf8'));
   } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error;
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') {
+      throw error;
+    }
   }
-  const style = user.style === null ? null : { ...STYLE_DEFAULTS, ...(user.style ?? {}) };
+  const style =
+    user.style === null ? null : { ...STYLE_DEFAULTS, ...(user.style ?? {}) };
   const tagger = {
     jev: { ...DEFAULTS.tagger.jev, ...(user.tagger?.jev ?? {}) },
+    agy: { ...DEFAULTS.tagger.agy, ...(user.tagger?.agy ?? {}) },
     local: { ...DEFAULTS.tagger.local, ...(user.tagger?.local ?? {}) },
   };
   const make = { ...DEFAULTS.make, ...(user.make ?? {}) };
   const spoken = { ...DEFAULTS.spoken, ...(user.spoken ?? {}) };
-  const speech = platform === 'win32' ? SPEECH_DEFAULT.win32 : SPEECH_DEFAULT.posix;
+  const speech =
+    platform === 'win32' ? SPEECH_DEFAULT.win32 : SPEECH_DEFAULT.posix;
   const config = { ...DEFAULTS, speech, ...user, style, tagger, make, spoken };
-  config.speech = config.speech.includes('/') || config.speech.includes('\\') ? resolvePath(config.speech, dir, home) : config.speech;
+  config.speech =
+    config.speech.includes('/') || config.speech.includes('\\')
+      ? resolvePath(config.speech, dir, home)
+      : config.speech;
   config.model = resolvePath(config.model, dir, home);
   config.voiceFile = resolvePath(config.voiceFile, dir, home);
   config.tagger.local.model = resolvePath(config.tagger.local.model, dir, home);
