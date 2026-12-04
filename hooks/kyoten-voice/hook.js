@@ -139,7 +139,8 @@ function readTranscriptTail(file) {
  * Read the newest assistant progress note (text emitted alongside a tool_use)
  * from a Claude Code JSONL transcript. Claude Code may write one assistant
  * message as several entries (one per content block), so entries are grouped
- * by `message.id` before looking for text and tool_use.
+ * by `message.id`. Only the newest group counts: when it has no text, the hook
+ * stays silent rather than speaking a note from an earlier message or turn.
  *
  * @param {unknown} file
  * @returns {ProgressNote | null}
@@ -177,25 +178,19 @@ export function lastProgressFromClaudeTranscript(file) {
       continue;
     }
     const id = entry.message?.id ?? entry.uuid ?? null;
-    if (blocks.length > 0 && id !== groupId) {
-      const found = note();
-      if (found) return found;
-      blocks = [];
-      textId = null;
-    }
+    if (blocks.length > 0 && id !== groupId) break; // only the newest message
     groupId = id;
-    for (const block of entry.message.content) {
-      if (
-        !textId &&
-        block?.type === 'text' &&
-        typeof block.text === 'string' &&
-        block.text.trim() &&
-        typeof entry.uuid === 'string'
-      ) {
-        textId = entry.uuid;
-      }
-      blocks.unshift(block);
+    if (
+      !textId &&
+      typeof entry.uuid === 'string' &&
+      entry.message.content.some(
+        (/** @type {any} */ b) =>
+          b?.type === 'text' && typeof b.text === 'string' && b.text.trim()
+      )
+    ) {
+      textId = entry.uuid;
     }
+    blocks.unshift(...entry.message.content);
   }
   return note();
 }
