@@ -245,7 +245,7 @@ export function heardAll(input, heard, minCoverage = DEFAULT_ASR_MIN_COVERAGE) {
     .replace(/\[[^\]\n]*\]/g, '')
     .split(/[。！？!?]/)) {
     const tail = fold(sentence)
-      .replace(/[\s、，,.…「」『』（）()]+$/u, '')
+      .replace(/[\s、，,.…「」『』（）()っぁぃぅぇぉ]+$/u, '')
       .match(/\p{Script=Hiragana}{2}$/u)?.[0];
     if (!tail) continue;
     const at = text.indexOf(tail, from);

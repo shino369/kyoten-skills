@@ -776,6 +776,15 @@ describe('heardAll', () => {
     );
   });
 
+  test('should ignore trailing small kana like っ/ぁ at sentence ends that ASR omits', () => {
+    expect(
+      heardAll(
+        '[甘えるように]必要なら通しテストもう一回流すよっ。',
+        '必要なら通しテストもう一回流すよ。'
+      )
+    ).toBe(true);
+  });
+
   test('should reject an empty transcript', () => {
     expect(heardAll('待ってるね。', '')).toBe(false);
   });
