@@ -243,34 +243,122 @@ describe('progress transcripts', () => {
     }
   });
 
-  test('should extract the newest assistant text paired with tool_use from Claude transcript', () => {
+  test('should keep block order in a packed text and tool_use entry', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-claude-prog-'));
     try {
       const file = path.join(dir, 'session.jsonl');
       fs.writeFileSync(
         file,
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'u-1',
+          message: {
+            content: [
+              { type: 'text', text: 'コードを確認するね。' },
+              { type: 'text', text: 'テストも回すよ。' },
+              { type: 'tool_use', name: 'Read' },
+            ],
+          },
+        }) + '\n'
+      );
+      expect(lastProgressFromClaudeTranscript(file)).toEqual({
+        id: 'uuid:u-1',
+        text: 'コードを確認するね。\nテストも回すよ。',
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('should join text and tool_use entries split by message id into one progress note', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-claude-split-'));
+    try {
+      const file = path.join(dir, 'session.jsonl');
+      fs.writeFileSync(
+        file,
         [
-          JSON.stringify({
+          {
             type: 'assistant',
             uuid: 'u-1',
             message: {
-              content: [
-                { type: 'text', text: 'コードを確認するね。' },
-                { type: 'tool_use', name: 'Read' },
-              ],
+              id: 'm-1',
+              content: [{ type: 'text', text: 'コードを確認するね。' }],
             },
-          }),
-          JSON.stringify({
+          },
+          {
             type: 'assistant',
             uuid: 'u-2',
-            message: { content: [{ type: 'text', text: '最終返答。' }] },
-          }),
-        ].join('\n') + '\n'
+            message: {
+              id: 'm-1',
+              content: [{ type: 'tool_use', name: 'Read' }],
+            },
+          },
+          {
+            type: 'assistant',
+            uuid: 'u-3',
+            message: {
+              id: 'm-1',
+              content: [{ type: 'tool_use', name: 'Bash' }],
+            },
+          },
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join('\n') + '\n'
       );
       expect(lastProgressFromClaudeTranscript(file)).toEqual({
         id: 'uuid:u-1',
         text: 'コードを確認するね。',
       });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('should stay silent when the newest message has no progress text', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-claude-stale-'));
+    try {
+      const file = path.join(dir, 'session.jsonl');
+      fs.writeFileSync(
+        file,
+        [
+          {
+            type: 'assistant',
+            uuid: 'u-1',
+            message: {
+              id: 'm-1',
+              content: [{ type: 'text', text: '前のターンの進捗メモ' }],
+            },
+          },
+          {
+            type: 'assistant',
+            uuid: 'u-2',
+            message: {
+              id: 'm-1',
+              content: [{ type: 'tool_use', name: 'Read' }],
+            },
+          },
+          { type: 'user', message: { content: 'next prompt' } },
+          {
+            type: 'assistant',
+            uuid: 'u-3',
+            message: {
+              id: 'm-2',
+              content: [{ type: 'text', text: '完了したよ' }],
+            },
+          },
+          {
+            type: 'assistant',
+            uuid: 'u-4',
+            message: {
+              id: 'm-3',
+              content: [{ type: 'tool_use', name: 'Bash' }],
+            },
+          },
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join('\n') + '\n'
+      );
+      expect(lastProgressFromClaudeTranscript(file)).toBeNull();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

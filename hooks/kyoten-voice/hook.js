@@ -103,40 +103,96 @@ export function lastProgressFromAgyTranscript(file) {
   return { id, text: entry.content };
 }
 
+/** Bytes to read from the end of a Claude Code transcript. */
+const TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+
+/**
+ * Parse the last `TRANSCRIPT_TAIL_BYTES` of a JSONL transcript.
+ *
+ * @param {string} file
+ * @returns {any[]}
+ */
+function readTranscriptTail(file) {
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile()) return [];
+  const start = Math.max(0, stat.size - TRANSCRIPT_TAIL_BYTES);
+  const buffer = Buffer.alloc(stat.size - start);
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.readSync(fd, buffer, 0, buffer.length, start);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return buffer
+    .toString('utf8')
+    .split('\n')
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return [];
+      }
+    });
+}
+
 /**
  * Read the newest assistant progress note (text emitted alongside a tool_use)
- * from a Claude Code JSONL transcript.
+ * from a Claude Code JSONL transcript. Claude Code may write one assistant
+ * message as several entries (one per content block), so entries are grouped
+ * by `message.id`. Only the newest group counts: when it has no text, the hook
+ * stays silent rather than speaking a note from an earlier message or turn.
  *
  * @param {unknown} file
  * @returns {ProgressNote | null}
  */
 export function lastProgressFromClaudeTranscript(file) {
   if (typeof file !== 'string' || !file) return null;
-  const entry = findLastLine(file, (e) => {
-    if (e?.type !== 'assistant' || !Array.isArray(e.message?.content)) {
-      return false;
+  let entries;
+  try {
+    entries = readTranscriptTail(file);
+  } catch {
+    return null;
+  }
+  /** @type {unknown} */
+  let groupId;
+  /** @type {any[]} */
+  let blocks = [];
+  /** @type {string | null} */
+  let textId = null;
+  const note = () => {
+    const text = blocks
+      .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text)
+      .join('\n')
+      .trim();
+    if (!text || !blocks.some((b) => b?.type === 'tool_use')) return null;
+    return {
+      id: textId ? `uuid:${textId}` : `hash:${textHash(text)}`,
+      text,
+    };
+  };
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (entry?.isSidechain) continue;
+    if (entry?.type !== 'assistant' || !Array.isArray(entry.message?.content)) {
+      continue;
     }
-    const blocks = e.message.content;
-    const hasTool = blocks.some((b) => b?.type === 'tool_use');
-    const hasText = blocks.some(
-      (b) => b?.type === 'text' && typeof b.text === 'string' && b.text.trim()
-    );
-    return hasTool && hasText;
-  });
-  if (!entry) return null;
-  const text = entry.message.content
-    .filter(
-      (/** @type {any} */ b) => b?.type === 'text' && typeof b.text === 'string'
-    )
-    .map((/** @type {any} */ b) => b.text)
-    .join('\n')
-    .trim();
-  if (!text) return null;
-  const id =
-    typeof entry.uuid === 'string' && entry.uuid
-      ? `uuid:${entry.uuid}`
-      : `hash:${textHash(text)}`;
-  return { id, text };
+    const id = entry.message?.id ?? entry.uuid ?? null;
+    if (blocks.length > 0 && id !== groupId) break; // only the newest message
+    groupId = id;
+    if (
+      !textId &&
+      typeof entry.uuid === 'string' &&
+      entry.message.content.some(
+        (/** @type {any} */ b) =>
+          b?.type === 'text' && typeof b.text === 'string' && b.text.trim()
+      )
+    ) {
+      textId = entry.uuid;
+    }
+    blocks.unshift(...entry.message.content);
+  }
+  return note();
 }
 
 /**
