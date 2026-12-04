@@ -2,9 +2,12 @@ import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import { DEFAULTS } from '../config.js';
 import {
+  applyVoiceConfig,
   candidateRequests,
   engineArgs,
+  importArgs,
   localArgs,
+  parseImportArgs,
   pickArgs,
   startEngine,
   statusLines,
@@ -254,5 +257,135 @@ describe('pickArgs', () => {
   test('should refuse a pick outside 1 to 6', () => {
     expect(() => pickArgs(config, 7)).toThrow(/1 to 6/);
     expect(() => pickArgs(config, Number.NaN)).toThrow(/1 to 6/);
+  });
+});
+
+describe('parseImportArgs', () => {
+  test('should parse audio path, transcript, loudness, and --use flags', () => {
+    expect(
+      parseImportArgs([
+        './my sample.wav',
+        '--transcript',
+        'おはよう。',
+        '--lufs',
+        '-18',
+        '--use',
+      ])
+    ).toEqual({
+      audioPath: './my sample.wav',
+      transcript: 'おはよう。',
+      transcriptFile: undefined,
+      name: 'my-sample',
+      out: undefined,
+      lufs: -18,
+      keepLoudness: false,
+      use: true,
+    });
+  });
+
+  test('should accept an explicit --name, --out, --transcript-file, and --keep-loudness', () => {
+    expect(
+      parseImportArgs([
+        'clip.mp3',
+        '--transcript-file',
+        'line.txt',
+        '--name',
+        'miku_v2',
+        '--out',
+        'voices/miku_v2.voice.gguf',
+        '--keep-loudness',
+      ])
+    ).toEqual({
+      audioPath: 'clip.mp3',
+      transcript: undefined,
+      transcriptFile: 'line.txt',
+      name: 'miku_v2',
+      out: 'voices/miku_v2.voice.gguf',
+      lufs: undefined,
+      keepLoudness: true,
+      use: false,
+    });
+  });
+
+  test('should reject missing audio, conflicting flags, or invalid voice names', () => {
+    expect(() => parseImportArgs([])).toThrow(/usage/);
+    expect(() =>
+      parseImportArgs([
+        'a.wav',
+        '--transcript',
+        'hi',
+        '--transcript-file',
+        't.txt',
+      ])
+    ).toThrow(/not both/);
+    expect(() =>
+      parseImportArgs(['a.wav', '--lufs', '-16', '--keep-loudness'])
+    ).toThrow(/not both/);
+    expect(() => parseImportArgs(['a.wav', '--name', 'bad/name'])).toThrow(
+      /invalid voice name/
+    );
+  });
+});
+
+describe('importArgs', () => {
+  test('should build speech voice argv with transcript and loudness option', () => {
+    expect(
+      importArgs(config, {
+        wavPath: '/tmp/sample.wav',
+        transcript: 'こんにちは、おじさん。',
+        outPath: '/plug/voices/custom.voice.gguf',
+        keepLoudness: true,
+      })
+    ).toEqual([
+      '/bin/speech',
+      [
+        'voice',
+        '/m/drama.gguf',
+        '/tmp/sample.wav',
+        '--transcript',
+        'こんにちは、おじさん。',
+        '--keep-loudness',
+        '/plug/voices/custom.voice.gguf',
+      ],
+    ]);
+  });
+
+  test('should refuse an empty transcript', () => {
+    expect(() =>
+      importArgs(config, {
+        wavPath: '/tmp/s.wav',
+        transcript: '   ',
+        outPath: '/plug/voices/x.voice.gguf',
+      })
+    ).toThrow(/transcript/);
+  });
+});
+
+describe('applyVoiceConfig', () => {
+  test('should merge voice and relative POSIX voiceFile into existing config.json', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() => JSON.stringify({ spoken: { writer: 'agy' } })),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyVoiceConfig(
+      path.resolve('/plug'),
+      {
+        voice: 'myvoice',
+        voiceFile: path.resolve('/plug', 'voices', 'myvoice.voice.gguf'),
+      },
+      { fs: files }
+    );
+    expect(res).toEqual({
+      voice: 'myvoice',
+      voiceFile: 'voices/myvoice.voice.gguf',
+    });
+    expect(JSON.parse(written)).toEqual({
+      spoken: { writer: 'agy' },
+      voice: 'myvoice',
+      voiceFile: 'voices/myvoice.voice.gguf',
+    });
   });
 });

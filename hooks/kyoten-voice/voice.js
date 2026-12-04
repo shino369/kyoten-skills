@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * voice.js on | off | status | stop | test [--harness H] "<text>" | make [--pick N]   (design §4, §8)
+ * voice.js on | off | status | stop | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]
  *
- * The engine (speech serve, about 21 GB) runs only when the user turns it on;
+ * The engine (speech serve, about 21–24 GB) runs only when the user turns it on;
  * the Stop hook never starts it. With style.tagger "local", `on` also starts
  * llama-server for the tagger.
  */
@@ -86,7 +86,7 @@ export async function startEngine(config, deps) {
   const hasVoice = deps.exists(config.voiceFile);
   const note = hasVoice
     ? ''
-    : ` (no voice file at ${config.voiceFile}: run voice.js make)`;
+    : ` (no voice file at ${config.voiceFile}: run voice.js make or voice.js import)`;
   if (await deps.up()) return `engine already up on port ${config.port}${note}`;
   const [cmd, args] = engineArgs(config, hasVoice);
   const child = deps.spawn(cmd, args, {
@@ -141,7 +141,7 @@ export function statusLines(config, facts) {
   }
   return [
     `engine: ${facts.up ? 'up' : 'down'} (port ${config.port}, ${path.basename(config.model)})`,
-    `voice file: ${facts.voiceFile ? config.voiceFile : 'missing (run voice.js make)'}`,
+    `voice file: ${facts.voiceFile ? `${config.voice} (${config.voiceFile})` : 'missing (run voice.js make or voice.js import)'}`,
     `tagger: ${tagger}`,
   ];
 }
@@ -216,6 +216,151 @@ export function pickArgs(config, pick) {
   ];
 }
 
+/**
+ * Parse `voice.js import` arguments.
+ *
+ * @param {string[]} argv
+ * @returns {{
+ *   audioPath: string,
+ *   transcript?: string,
+ *   transcriptFile?: string,
+ *   name: string,
+ *   out?: string,
+ *   lufs?: number,
+ *   keepLoudness: boolean,
+ *   use: boolean,
+ * }}
+ */
+export function parseImportArgs(argv) {
+  /** @type {string | undefined} */
+  let audioPath;
+  /** @type {string | undefined} */
+  let transcript;
+  /** @type {string | undefined} */
+  let transcriptFile;
+  /** @type {string | undefined} */
+  let name;
+  /** @type {string | undefined} */
+  let out;
+  /** @type {number | undefined} */
+  let lufs;
+  let keepLoudness = false;
+  let use = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--transcript' && argv[i + 1] !== undefined) {
+      transcript = argv[++i];
+    } else if (arg === '--transcript-file' && argv[i + 1] !== undefined) {
+      transcriptFile = argv[++i];
+    } else if (arg === '--name' && argv[i + 1] !== undefined) {
+      name = argv[++i];
+    } else if (arg === '--out' && argv[i + 1] !== undefined) {
+      out = argv[++i];
+    } else if (arg === '--lufs' && argv[i + 1] !== undefined) {
+      lufs = Number(argv[++i]);
+      if (!Number.isFinite(lufs)) throw new Error('--lufs must be a number');
+    } else if (arg === '--keep-loudness') {
+      keepLoudness = true;
+    } else if (arg === '--use') {
+      use = true;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`unknown option for import: ${arg}`);
+    } else if (!audioPath) {
+      audioPath = arg;
+    } else {
+      throw new Error(`unexpected argument for import: ${arg}`);
+    }
+  }
+  if (!audioPath) {
+    throw new Error(
+      'usage: voice.js import <audio-file> [--transcript "<text>" | --transcript-file <file>] [--name <voice>] [--out <file>] [--lufs N | --keep-loudness] [--use]'
+    );
+  }
+  if (transcript !== undefined && transcriptFile !== undefined) {
+    throw new Error('pass either --transcript or --transcript-file, not both');
+  }
+  if (lufs !== undefined && keepLoudness) {
+    throw new Error('pass either --lufs or --keep-loudness, not both');
+  }
+  const stem = path
+    .basename(audioPath, path.extname(audioPath))
+    .replace(/[^A-Za-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const resolvedName = (name ?? (stem || 'custom')).trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(resolvedName)) {
+    throw new Error(
+      `invalid voice name "${resolvedName}": use letters, digits, hyphens, or underscores`
+    );
+  }
+  return {
+    audioPath,
+    transcript,
+    transcriptFile,
+    name: resolvedName,
+    out,
+    lufs,
+    keepLoudness,
+    use,
+  };
+}
+
+/**
+ * `speech voice` argv to build a Drama-3-Japanese `.voice.gguf` from a user's
+ * own reference recording.
+ *
+ * @param {VoiceConfig} config
+ * @param {{ wavPath: string, transcript: string, outPath: string, lufs?: number, keepLoudness?: boolean }} options
+ * @returns {[string, string[]]}
+ */
+export function importArgs(
+  config,
+  { wavPath, transcript, outPath, lufs, keepLoudness = false }
+) {
+  const clean = transcript.trim();
+  if (!clean) {
+    throw new Error(
+      'Drama-3-Japanese requires a non-empty transcript for the reference recording'
+    );
+  }
+  const args = ['voice', config.model, wavPath, '--transcript', clean];
+  if (keepLoudness) args.push('--keep-loudness');
+  else if (lufs !== undefined) args.push('--lufs', String(lufs));
+  args.push(outPath);
+  return [config.speech, args];
+}
+
+/**
+ * Merge `{ voice, voiceFile }` into `<dir>/config.json` without losing existing settings.
+ * Paths inside `dir` are saved as relative POSIX paths (e.g. `voices/myvoice.voice.gguf`).
+ *
+ * @param {string} dir
+ * @param {{ voice: string, voiceFile: string }} update
+ * @param {{ fs?: Pick<typeof fs, 'readFileSync' | 'writeFileSync'> }} [deps]
+ * @returns {{ voice: string, voiceFile: string }}
+ */
+export function applyVoiceConfig(dir, update, deps = {}) {
+  const files = deps.fs ?? fs;
+  const configPath = path.join(dir, 'config.json');
+  /** @type {Record<string, unknown>} */
+  let current = {};
+  try {
+    current = JSON.parse(String(files.readFileSync(configPath, 'utf8')));
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') {
+      throw error;
+    }
+  }
+  const rel = path.relative(dir, path.resolve(dir, update.voiceFile));
+  const storedFile =
+    rel && !rel.startsWith('..') && !path.isAbsolute(rel)
+      ? rel.replaceAll('\\', '/')
+      : update.voiceFile.replaceAll('\\', '/');
+  const next = { ...current, voice: update.voice, voiceFile: storedFile };
+  files.writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`);
+  return { voice: update.voice, voiceFile: storedFile };
+}
+
 /* c8 ignore start -- CLI entry point: real processes, network, and audio; exercised by hand (plan steps 5 and 7) */
 /** @param {number} port */
 export async function engineUp(port) {
@@ -255,6 +400,75 @@ function sayNow(requests, reply, harness = 'claude') {
       stdio: 'inherit',
     }).status ?? 1
   );
+}
+
+/**
+ * Transcribe a WAV file with the running engine's ASR model (`qwen3-asr-0.6b`).
+ *
+ * @param {number} port
+ * @param {string} wavPath
+ * @returns {Promise<string | null>}
+ */
+async function transcribeWavFile(port, wavPath) {
+  const form = new FormData();
+  form.append(
+    'file',
+    new Blob([fs.readFileSync(wavPath)], { type: 'audio/wav' }),
+    path.basename(wavPath)
+  );
+  form.append('language', 'ja');
+  const res = await fetch(`http://127.0.0.1:${port}/v1/audio/transcriptions`, {
+    method: 'POST',
+    body: form,
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) return null;
+  const body = /** @type {{ text?: unknown }} */ (await res.json());
+  return typeof body.text === 'string' && body.text.trim()
+    ? body.text.trim()
+    : null;
+}
+
+/**
+ * Ensure an audio file is 16-bit mono 44.1 kHz WAV (converting via ffmpeg if needed).
+ *
+ * @param {string} inputPath
+ * @returns {{ wavPath: string, cleanup: () => void }}
+ */
+function ensureWav(inputPath) {
+  if (path.extname(inputPath).toLowerCase() === '.wav') {
+    return { wavPath: inputPath, cleanup: () => {} };
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kyoten-voice-import-'));
+  const wavPath = path.join(tmpDir, 'sample.wav');
+  const res = spawnSync(
+    'ffmpeg',
+    [
+      '-loglevel',
+      'error',
+      '-y',
+      '-i',
+      inputPath,
+      '-ac',
+      '1',
+      '-ar',
+      '44100',
+      '-c:a',
+      'pcm_s16le',
+      wavPath,
+    ],
+    { stdio: 'inherit', windowsHide: true }
+  );
+  if (res.error || res.status !== 0) {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    throw new Error(
+      `failed to convert ${inputPath} to WAV with ffmpeg.\nFix: install ffmpeg (or pass a 16-bit mono 44.1 kHz .wav directly)`
+    );
+  }
+  return {
+    wavPath,
+    cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }),
+  };
 }
 
 async function main() {
@@ -329,6 +543,74 @@ async function main() {
     }
     return sayNow(requests, text, harness);
   }
+  if (command === 'import') {
+    const parsed = parseImportArgs(rest);
+    const audioPath = path.resolve(parsed.audioPath);
+    if (!fs.existsSync(audioPath)) {
+      console.error(`audio file not found: ${audioPath}`);
+      return 1;
+    }
+    const voicesDir = path.dirname(config.voiceFile);
+    const outPath = path.resolve(
+      parsed.out ?? path.join(voicesDir, `${parsed.name}.voice.gguf`)
+    );
+    const { wavPath, cleanup } = ensureWav(audioPath);
+    try {
+      let transcript =
+        parsed.transcript ??
+        (parsed.transcriptFile
+          ? fs.readFileSync(path.resolve(parsed.transcriptFile), 'utf8').trim()
+          : '');
+      if (!transcript) {
+        if (!(await engineUp(config.port))) {
+          console.error(
+            'no --transcript given and engine is down.\nFix: pass --transcript "<exact Japanese words>" (or --transcript-file <file>), or run voice.js on to auto-transcribe with Qwen3-ASR'
+          );
+          return 1;
+        }
+        transcript = (await transcribeWavFile(config.port, wavPath)) ?? '';
+        if (!transcript) {
+          console.error(
+            'auto-transcription returned no text.\nFix: pass --transcript "<exact Japanese words>" manually'
+          );
+          return 1;
+        }
+        console.log(`auto-transcribed: ${transcript}`);
+      }
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      const [cmd, args] = importArgs(config, {
+        wavPath,
+        transcript,
+        outPath,
+        lufs: parsed.lufs,
+        keepLoudness: parsed.keepLoudness,
+      });
+      const status = spawnSync(cmd, args, { stdio: 'inherit' }).status ?? 1;
+      if (status !== 0) return status;
+      console.log(`voice file created: ${outPath}`);
+      if (parsed.use) {
+        const applied = applyVoiceConfig(DIR, {
+          voice: parsed.name,
+          voiceFile: outPath,
+        });
+        console.log(
+          `config.json updated: voice="${applied.voice}", voiceFile="${applied.voiceFile}"\nreload engine: node voice.js off && node voice.js on`
+        );
+      } else {
+        const rel = path.relative(DIR, outPath);
+        const shown =
+          rel && !rel.startsWith('..') && !path.isAbsolute(rel)
+            ? rel.replaceAll('\\', '/')
+            : outPath.replaceAll('\\', '/');
+        console.log(
+          `to activate, add to config.json (or re-run with --use):\n  "voice": "${parsed.name}",\n  "voiceFile": "${shown}"\nthen reload: node voice.js off && node voice.js on`
+        );
+      }
+      return 0;
+    } finally {
+      cleanup();
+    }
+  }
   if (command === 'make') {
     if (rest[0] === '--pick') {
       const [cmd, args] = pickArgs(config, Number(rest[1]));
@@ -369,7 +651,7 @@ async function main() {
     return 0;
   }
   console.error(
-    'usage: voice.js on | off | status | stop | test [--harness H] "<text>" | make [--pick N]'
+    'usage: voice.js on | off | status | stop | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]'
   );
   return 1;
 }

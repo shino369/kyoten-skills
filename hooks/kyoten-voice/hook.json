@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "name": "voice",
+  "name": "kyoten-voice",
   "description": "Speak the agent's final reply with Drama-3-Japanese while the local engine is on (voice.js on)",
   "harnesses": ["claude", "codex", "agy"],
   "hooks": [{ "event": "stop", "run": ["node", "hook.js"] }]

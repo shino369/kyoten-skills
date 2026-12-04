@@ -7,7 +7,7 @@ under `skills/` and `hooks/`:
 - `skills/dependencies/` — pnpm dependency and security maintenance (included in `kyoten` by default)
 - `skills/translation/` — EN ↔ JA ↔ zh-TW trilingual translation (included in `kyoten` by default)
 - `skills/creative/` — image cutout/recolouring, Unity/KiriKiri game image extraction, PSD flat-colour cleanup, image-to-Live2D rigging, and local Japanese TTS (opt-in)
-- `hooks/` — opt-in lifecycle hook plugins for `kyoten plugin` (e.g. `voice` Japanese speech Stop hook)
+- `hooks/` — opt-in lifecycle hook plugins for `kyoten plugin` (e.g. `kyoten-voice` Japanese speech Stop hook)
 
 ## Install
 
@@ -78,9 +78,9 @@ Not installed by default during `kyoten` initialization; install individually wh
 
 Install with `kyoten plugin add --url shino369/kyoten-skills --hook <name>`:
 
-| Hook                             | Description                                                                                                                                                                                                                                  | Runtime                                                                             |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [`voice`](hooks/voice/README.md) | Stop-hook plugin that speaks the agent's final Japanese reply aloud in a fixed anime voice with Drama-3-Japanese, automatic emotion tagging (TypeSafe Jev / agent / `agy` / local / rules), ASR take verification, and long-reply summaries. | `speech.cpp` (Metal / Vulkan), Drama-3-Japanese `Q4_K` (~22 GB), `ffplay`, Node 24+ |
+| Hook                                           | Description                                                                                                                                                                                                                                                           | Runtime                                                                                      |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [`kyoten-voice`](hooks/kyoten-voice/README.md) | Stop-hook plugin that speaks the agent's final Japanese reply aloud with Drama-3-Japanese, custom sample-voice import (`voice.js import`), automatic emotion tagging (TypeSafe Jev / agent / `agy` / local / rules), ASR take verification, and long-reply summaries. | `speech.cpp` (Metal / Vulkan), Drama-3-Japanese `Q4_K` (~22 GB), `ffmpeg`/`ffplay`, Node 24+ |
 
 ## Development & Verification
 
