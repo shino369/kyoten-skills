@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "name": "voice",
+  "description": "Speak the agent's final reply with Drama-3-Japanese while the local engine is on (voice.js on)",
+  "harnesses": ["claude", "codex"],
+  "hooks": [{ "event": "stop", "run": ["node", "hook.js"] }]
+}
