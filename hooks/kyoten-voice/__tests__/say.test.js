@@ -16,6 +16,7 @@ import {
   packPart,
   playerArgs,
   polishPcm,
+  shouldUseSpoken,
   speakAll,
   speakParts,
   synthesize,
@@ -44,6 +45,7 @@ describe('loadConfig', () => {
     expect(config.gapMs).toBe(500);
     expect(config.fadeMs).toBe(12);
     expect(config.synthTimeoutMs).toBe(45000);
+    expect(config.jev).toBe(true);
     expect(config.packChars).toBe(45);
     expect(config.firstChunkChars).toBe(35);
     expect(config.asr).toBe('qwen3-asr-0.6b');
@@ -117,6 +119,24 @@ describe('loadConfig', () => {
       skipWhilePlaying: true,
       maxChars: 140,
     });
+  });
+
+  test('should disable Jev and switch the default tagger to agent when jev is false', () => {
+    const cfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ jev: false })),
+      '/home/me'
+    );
+    expect(cfg.jev).toBe(false);
+    expect(cfg.style?.tagger).toBe('agent');
+    expect(cfg.spoken.writer).toBe('agent');
+
+    const explicit = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ jev: false, style: { tagger: 'rules' } })),
+      '/home/me'
+    );
+    expect(explicit.style?.tagger).toBe('rules');
   });
 });
 
@@ -1023,5 +1043,56 @@ describe('synthesize', () => {
         /** @type {any} */ (fetchHang)
       )
     ).rejects.toThrow();
+  });
+});
+
+describe('shouldUseSpoken', () => {
+  const baseCfg = loadConfig(
+    '/plug',
+    vi.fn(() => '{}'),
+    '/home/me'
+  );
+
+  test('should keep short replies and progress notes on the fast path when jev is true', () => {
+    expect(
+      shouldUseSpoken({ reply: 'テストだよ。' }, ['テストだよ。'], baseCfg)
+    ).toBe(false);
+    expect(
+      shouldUseSpoken(
+        { reply: 'あ'.repeat(250), progress: true },
+        ['あ'.repeat(250)],
+        baseCfg
+      )
+    ).toBe(false);
+    expect(
+      shouldUseSpoken({ reply: 'あ'.repeat(250) }, ['あ'.repeat(250)], baseCfg)
+    ).toBe(true);
+  });
+
+  test('should rewrite short replies and progress notes when jev is false', () => {
+    const offCfg = { ...baseCfg, jev: false };
+    expect(
+      shouldUseSpoken(
+        { reply: 'utils/plugins/hooks.js に cli を追加するよ！' },
+        ['に cli を追加するよ！'],
+        offCfg
+      )
+    ).toBe(true);
+    expect(
+      shouldUseSpoken(
+        { reply: '進捗だよ。', progress: true },
+        ['進捗だよ。'],
+        offCfg
+      )
+    ).toBe(true);
+    expect(
+      shouldUseSpoken({ reply: '進捗だよ。', progress: true }, ['進捗だよ。'], {
+        ...offCfg,
+        speak: 'full',
+      })
+    ).toBe(false);
+    expect(shouldUseSpoken({ progress: true }, ['進捗だよ。'], offCfg)).toBe(
+      false
+    );
   });
 });

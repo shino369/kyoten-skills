@@ -365,4 +365,30 @@ describe('handleProgress and handleEvent', () => {
       )
     ).toEqual({ spoken: false, reason: 'already spoken' });
   });
+
+  test('should include redacted raw reply on progress jobs when jev is false', async () => {
+    let state = {};
+    const d = deps({
+      now: () => 10_000,
+      isPlaying: () => false,
+      readState: () => state,
+      writeState: (s) => (state = s),
+      readAgyProgress: vi.fn(() => ({
+        id: 'step:99',
+        text: '4ファイル（utils/plugins/hooks.js）に cli を実装するよ！',
+      })),
+    });
+    expect(
+      await handleProgress(
+        { event: 'post_tool', harness: 'agy', session: 'conv-2', raw: {} },
+        { ...progCfg, jev: false },
+        d
+      )
+    ).toEqual({ spoken: true });
+    expect(d.start.mock.calls[0][0]).toMatchObject({
+      reply: '4ファイル（utils/plugins/hooks.js）に cli を実装するよ！',
+      harness: 'agy',
+      progress: true,
+    });
+  });
 });

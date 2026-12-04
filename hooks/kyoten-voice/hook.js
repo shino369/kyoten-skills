@@ -291,6 +291,7 @@ export async function handleStop(input, config, deps) {
  * @param {{
  *   chunkChars: number,
  *   port: number,
+ *   jev?: boolean,
  *   progress?: { enabled: boolean, cooldownMs: number, skipWhilePlaying: boolean, maxChars: number },
  * }} config
  * @param {{
@@ -346,6 +347,7 @@ export async function handleProgress(input, config, deps) {
   writeState({ lastId: key, lastAt: now });
   deps.start({
     requests,
+    ...(config.jev === false ? { reply: redactSecrets(note.text) } : {}),
     harness: input.harness ?? 'claude',
     progress: true,
   });

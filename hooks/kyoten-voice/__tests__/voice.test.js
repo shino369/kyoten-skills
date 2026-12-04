@@ -208,6 +208,23 @@ describe('statusLines', () => {
       ).join('\n')
     ).toMatch(/tagger: off/);
   });
+
+  test('should show jev off and the active spoken writer when jev is false', () => {
+    const offCfg = {
+      ...config,
+      jev: false,
+      style: { ...config.style, tagger: 'agent' },
+      spoken: { writer: 'agent' },
+    };
+    const lines = statusLines(offCfg, {
+      up: true,
+      key: null,
+      voiceFile: true,
+    }).join('\n');
+    expect(lines).toMatch(
+      /tagger: agent \(jev off: all speech rewritten by agent\)/
+    );
+  });
 });
 
 describe('wavFile', () => {

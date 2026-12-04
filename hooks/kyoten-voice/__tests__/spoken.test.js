@@ -138,6 +138,76 @@ describe('spokenPrompt', () => {
       'Previous part (context only, do not repeat it):\nBEFORE'
     );
   });
+
+  test('should build a concise 1-2 sentence prompt for progress mode', () => {
+    const prompt = spokenPrompt(
+      'progress',
+      style,
+      '4ファイル（utils/plugins/hooks.js）に cli を実装するよ！',
+      '',
+      140
+    );
+    expect(prompt).toContain('brief progress update');
+    expect(prompt).toContain('one or two short sentences');
+    expect(prompt).toContain('at most 140 characters');
+    expect(prompt).toContain('Do not read code, commands, file paths');
+  });
+
+  test('should route writer=agent to haiku on claude, luna on codex, and hydrogen on agy', async () => {
+    const progConfig = { ...config, speak: 'progress' };
+    const runClaude = ok('[甘えるように]プラグインのファイルを直すね。');
+    const [claudePart] = spokenParts(
+      'utils/plugins/hooks.js を直すよ。',
+      progConfig,
+      {
+        harness: 'claude',
+        run: runClaude,
+      }
+    );
+    expect((await claudePart).requests).toEqual([
+      'プラグインのファイルを直すね。',
+    ]);
+    expect(runClaude.mock.calls[0][0]).toBe('claude');
+    expect(runClaude.mock.calls[0][1]).toContain('haiku');
+
+    const runCodex = ok('[甘えるように]プラグインのファイルを直すね。');
+    const [codexPart] = spokenParts(
+      'utils/plugins/hooks.js を直すよ。',
+      progConfig,
+      {
+        harness: 'codex',
+        run: runCodex,
+      }
+    );
+    expect((await codexPart).requests).toEqual([
+      'プラグインのファイルを直すね。',
+    ]);
+    expect(runCodex.mock.calls[0][0]).toBe('codex');
+    expect(runCodex.mock.calls[0][1]).toContain('gpt-6-luna');
+
+    const runAgy = ok(
+      JSON.stringify({
+        event: 'result',
+        result: {
+          status: 'SUCCESS',
+          response: '[甘えるように]プラグインのファイルを直すね。',
+        },
+      })
+    );
+    const [agyPart] = spokenParts(
+      'utils/plugins/hooks.js を直すよ。',
+      progConfig,
+      {
+        harness: 'agy',
+        run: runAgy,
+      }
+    );
+    expect((await agyPart).requests).toEqual([
+      'プラグインのファイルを直すね。',
+    ]);
+    expect(runAgy.mock.calls[0][0]).toBe('agy');
+    expect(runAgy.mock.calls[0][1]).toContain('gemini-4-hydrogen-low');
+  });
 });
 
 describe('parseSpoken', () => {

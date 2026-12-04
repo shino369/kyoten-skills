@@ -104,7 +104,7 @@ export function cutInput(text, max) {
 }
 
 /**
- * @param {string} mode "summary" or "chunks"
+ * @param {string} mode "summary", "chunks", or "progress"
  * @param {Style} style
  * @param {string} part
  * @param {string} previous the part before (chunks mode), or ''
@@ -123,20 +123,22 @@ export function spokenPrompt(
     .map(([tag, d]) => `${tag} ${describeTag(d)}`)
     .join('\n');
   const task =
-    mode === 'chunks'
-      ? [
-          'Say the main point of PART in one or two short sentences, as the speaker says it to the user.',
-          at.first
-            ? "PART is the start of the reply: start with the reply's opening, cut to one short sentence."
-            : '',
-          at.last
-            ? "PART is the end of the reply: end with the reply's closing remark, word for word when it is short (about 40 characters or less), else cut to one short sentence."
-            : '',
-          "Keep the reply's first person and tone.",
-        ]
-          .filter(Boolean)
-          .join(' ')
-      : `Say this whole reply aloud in three to five short sentences, at most ${maxChars} characters in all, as the speaker says it to the user, in this order: (1) the reply's opening, cut to one short sentence; (2) one or two sentences with the main points of the middle of the reply (what was found, done, or decided) and any question to the user; (3) the reply's closing remark, word for word when it is short (about 40 characters or less), else cut to one short sentence. Keep the reply's first person and tone.`;
+    mode === 'progress'
+      ? `Say this brief progress update aloud in one or two short sentences, at most ${maxChars} characters in all, as the speaker says it to the user while working. Keep the reply's first person and tone.`
+      : mode === 'chunks'
+        ? [
+            'Say the main point of PART in one or two short sentences, as the speaker says it to the user.',
+            at.first
+              ? "PART is the start of the reply: start with the reply's opening, cut to one short sentence."
+              : '',
+            at.last
+              ? "PART is the end of the reply: end with the reply's closing remark, word for word when it is short (about 40 characters or less), else cut to one short sentence."
+              : '',
+            "Keep the reply's first person and tone.",
+          ]
+            .filter(Boolean)
+            .join(' ')
+        : `Say this whole reply aloud in one to five short sentences, at most ${maxChars} characters in all, as the speaker says it to the user, in this order: (1) the reply's opening, cut to one short sentence; (2) one or two sentences with the main points of the middle of the reply (what was found, done, or decided) and any question to the user; (3) the reply's closing remark, word for word when it is short (about 40 characters or less), else cut to one short sentence. Keep the reply's first person and tone.`;
   return [
     `You turn a coding assistant's reply into speech. Speaker: ${style.speaker ?? 'the assistant'}`,
     task,
@@ -313,9 +315,11 @@ export function spokenParts(reply, config, deps) {
         );
       }
       if (out.requests.length === 0 && left > 0) {
+        const fallbackMax =
+          spoken.minChars > 0 ? Math.min(spoken.minChars, left) : left;
         const requests = firstSentences(
           chunk,
-          Math.min(spoken.minChars, left),
+          fallbackMax,
           left,
           config.chunkChars
         );

@@ -138,6 +138,9 @@ export function statusLines(config, facts) {
     ) {
       tagger = `${used} (jev has no key: set TYPESAFE_API_KEY or the Keychain item)`;
     } else tagger = used;
+    if (config.jev === false) {
+      tagger = `${tagger} (jev off: all speech rewritten by ${config.spoken.writer})`;
+    }
   }
   return [
     `engine: ${facts.up ? 'up' : 'down'} (port ${config.port}, ${path.basename(config.model)})`,

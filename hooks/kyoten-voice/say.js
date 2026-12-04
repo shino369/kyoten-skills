@@ -547,6 +547,24 @@ export function lazyPlayer(start, leadMs) {
 }
 
 /**
+ * Whether a job should go through the LLM spoken-rewrite path (`spokenParts`)
+ * instead of direct `toSpeech` + tagger playback. When `config.jev === false`,
+ * every reply (including short replies and progress notes) is rewritten by the
+ * configured writer (e.g. Haiku / Luna / Hydrogen for `writer: "agent"`).
+ *
+ * @param {{ reply?: unknown, progress?: boolean }} job
+ * @param {string[]} requests
+ * @param {import('./config.js').VoiceConfig} config
+ * @returns {boolean}
+ */
+export function shouldUseSpoken(job, requests, config) {
+  if (!config.style || typeof job.reply !== 'string') return false;
+  if (config.speak === 'full') return false;
+  if (config.jev === false) return true;
+  return !job.progress && needsSpoken(requests, config);
+}
+
+/**
  * One request to `speech serve`, buffered whole, aborted if the engine stalls
  * past `timeoutMs` so a hung request never leaves say.js and say.pid wedged.
  *
@@ -706,17 +724,25 @@ async function main() {
     log: logLine,
   };
   try {
-    if (
-      !job.progress &&
-      style &&
-      typeof job.reply === 'string' &&
-      needsSpoken(requests, config)
-    ) {
-      const parts = spokenParts(
-        job.reply,
-        { ...config, style },
-        { harness: job.harness, log: logLine }
-      ).map((part, idx) =>
+    if (shouldUseSpoken(job, requests, config)) {
+      const spokenConfig = job.progress
+        ? {
+            ...config,
+            style: /** @type {import('./tag.js').Style} */ (config.style),
+            speak: 'progress',
+            spoken: {
+              ...config.spoken,
+              maxChars: config.progress.maxChars,
+            },
+          }
+        : {
+            ...config,
+            style: /** @type {import('./tag.js').Style} */ (config.style),
+          };
+      const parts = spokenParts(job.reply, spokenConfig, {
+        harness: job.harness,
+        log: logLine,
+      }).map((part, idx) =>
         part.then((p) =>
           packPart(
             p,
@@ -727,11 +753,11 @@ async function main() {
         )
       );
       logLine(
-        `spoken ${config.speak} (${config.spoken.writer}): ${parts.length} part(s)`
+        `spoken ${spokenConfig.speak} (${config.spoken.writer}): ${parts.length} part(s)`
       );
       await speakParts(parts, {
         ...common,
-        fallback: (text) => rulesTag(text, style),
+        fallback: (text) => rulesTag(text, spokenConfig.style),
       });
     } else {
       await speakAll(requests, {
