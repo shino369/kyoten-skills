@@ -547,17 +547,28 @@ export function lazyPlayer(start, leadMs) {
 }
 
 /**
- * One request to `speech serve`, buffered whole.
+ * One request to `speech serve`, buffered whole, aborted if the engine stalls
+ * past `timeoutMs` so a hung request never leaves say.js and say.pid wedged.
  *
  * @param {number} port
  * @param {string} voice
  * @param {string} input
  * @param {number} [seed]
+ * @param {number} [timeoutMs]
+ * @param {typeof fetch} [fetchImpl]
  */
-async function synthesize(port, voice, input, seed) {
-  const res = await fetch(`http://127.0.0.1:${port}/v1/audio/speech`, {
+export async function synthesize(
+  port,
+  voice,
+  input,
+  seed,
+  timeoutMs = 45000,
+  fetchImpl = fetch
+) {
+  const res = await fetchImpl(`http://127.0.0.1:${port}/v1/audio/speech`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
+    signal: AbortSignal.timeout(timeoutMs),
     body: JSON.stringify({
       input,
       voice,
@@ -677,7 +688,8 @@ async function main() {
   const synth = (
     /** @type {string} */ input,
     /** @type {number | undefined} */ seed
-  ) => synthesize(config.port, config.voice, input, seed);
+  ) =>
+    synthesize(config.port, config.voice, input, seed, config.synthTimeoutMs);
   const transcribe = config.asr
     ? (/** @type {Buffer} */ pcm, /** @type {number} */ rate) =>
         transcribeTake(config.port, pcm, rate, config.asrTimeoutMs)

@@ -18,6 +18,7 @@ import {
   polishPcm,
   speakAll,
   speakParts,
+  synthesize,
 } from '../say.js';
 
 describe('loadConfig', () => {
@@ -42,6 +43,7 @@ describe('loadConfig', () => {
     expect(config.leadMs).toBe(400);
     expect(config.gapMs).toBe(500);
     expect(config.fadeMs).toBe(12);
+    expect(config.synthTimeoutMs).toBe(45000);
     expect(config.packChars).toBe(45);
     expect(config.firstChunkChars).toBe(35);
     expect(config.asr).toBe('qwen3-asr-0.6b');
@@ -928,5 +930,98 @@ describe('speakParts when a joined take loses words', () => {
       '[得意げに]組み込んであるの。',
     ]);
     expect(play).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('synthesize', () => {
+  test('should send JSON with an AbortSignal timeout and return PCM plus sample rate', async () => {
+    const raw = Buffer.from([1, 2, 3, 4]);
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'x-sample-rate': '24000' }),
+      arrayBuffer: async () =>
+        raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength),
+    }));
+    const take = await synthesize(
+      8199,
+      'echan',
+      '[甘えるように]テスト。',
+      42,
+      5000,
+      /** @type {any} */ (fetchImpl)
+    );
+    expect(take).toEqual({ pcm: raw, rate: 24000 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:8199/v1/audio/speech');
+    expect(init.method).toBe('POST');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(JSON.parse(init.body)).toEqual({
+      input: '[甘えるように]テスト。',
+      voice: 'echan',
+      response_format: 'pcm',
+      seed: 42,
+    });
+  });
+
+  test('should omit seed when undefined, default rate to 44100, and throw on HTTP error', async () => {
+    const fetchOk = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      arrayBuffer: async () => new Uint8Array([9, 8]).buffer,
+    }));
+    const take = await synthesize(
+      8199,
+      'echan',
+      'テスト。',
+      undefined,
+      5000,
+      /** @type {any} */ (fetchOk)
+    );
+    expect(take.rate).toBe(44100);
+    expect(JSON.parse(fetchOk.mock.calls[0][1].body)).toEqual({
+      input: 'テスト。',
+      voice: 'echan',
+      response_format: 'pcm',
+    });
+
+    const fetchErr = vi.fn(async () => ({
+      ok: false,
+      status: 503,
+      headers: new Headers(),
+    }));
+    await expect(
+      synthesize(
+        8199,
+        'echan',
+        'テスト。',
+        undefined,
+        5000,
+        /** @type {any} */ (fetchErr)
+      )
+    ).rejects.toThrow('engine HTTP 503');
+  });
+
+  test('should abort when the engine stalls past timeoutMs', async () => {
+    const fetchHang = vi.fn(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () =>
+            reject(init.signal.reason)
+          );
+        })
+    );
+    await expect(
+      synthesize(
+        8199,
+        'echan',
+        'テスト。',
+        undefined,
+        25,
+        /** @type {any} */ (fetchHang)
+      )
+    ).rejects.toThrow();
   });
 });

@@ -92,6 +92,8 @@ export const DEFAULTS = {
   leadMs: 400,
   /** Edge fade-in/out in milliseconds applied to each PCM take to prevent clicks at boundaries. */
   fadeMs: 12,
+  /** Per-request timeout for `/v1/audio/speech` so a stalled engine never leaves say.js wedged. */
+  synthTimeoutMs: 45000,
   verifyTakes: true,
   /**
    * ASR model the engine also loads to check each take for lost words (design §6); null: off.
