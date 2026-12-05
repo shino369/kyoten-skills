@@ -1,21 +1,22 @@
 # Code smells
 
-A baseline for the Standards axis when the repository documents little. Each smell is a judgment
-call: label it "possible …" and rate it low unless it causes a bug. A documented repository
-standard always wins over this list. Match each smell against the diff, not the whole codebase.
+A fallback checklist for the Standards axis when a repository has sparse written guidelines. Treat
+every entry as a judgment call: prefix with "possible ..." and classify as `low` unless it leads to
+a concrete defect. Written repository rules always take priority. Evaluate only the diff, not
+untouched legacy code.
 
-| Smell                  | What it looks like in a diff                                               | Usual fix                                                |
-| ---------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------- |
-| Unclear name           | A name that does not say what the thing does or holds (`data2`, `handle`). | Rename. If no honest name comes, the design is unclear.  |
-| Duplicated logic       | The same shape of code in two hunks or files.                              | Extract it once and call it from both.                   |
-| Feature envy           | A function that uses another object's data more than its own.              | Move the function next to that data.                     |
-| Data clump             | The same few fields or parameters always travel together.                  | Bundle them into one type.                               |
-| Primitive obsession    | A string or number standing in for a domain concept (ids, money, units).   | Give the concept its own small type.                     |
-| Repeated switch        | The same `switch` or `if` chain on the same value in several places.       | One lookup table or one polymorphic call both share.     |
-| Shotgun surgery        | One logical change needs edits scattered across many files.                | Gather what changes together into one module.            |
-| Divergent change       | One file edited for several unrelated reasons.                             | Split it so each part changes for one reason.            |
-| Speculative generality | Options, parameters, or hooks the spec does not need.                      | Delete them; add them when a real need appears.          |
-| Message chain          | Callers walk `a.b().c().d()` through objects they should not know.         | Give the first object one method that does the walk.     |
-| Middle man             | A function or class that only passes calls on.                             | Call the real target directly.                           |
-| Refused bequest        | A subclass that ignores or overrides most of what it inherits.             | Use composition instead of inheritance.                  |
-| Mutable state far away | Module-level or global state that several functions change.                | Return values instead; keep state in the smallest scope. |
+| Smell                  | Signal in a diff                                                   | Typical remedy                                          |
+| ---------------------- | ------------------------------------------------------------------ | ------------------------------------------------------- |
+| Vague identifier       | Name hides intent or contents (`tmp2`, `process`).                 | Pick a specific name; if none fits, revisit the design. |
+| Copy-pasted logic      | Parallel code structure repeated across hunks or modules.          | Factor out one shared helper and reuse it.              |
+| Feature envy           | Function reaches repeatedly into another object's internals.       | Relocate the logic beside the data it operates on.      |
+| Parameter clump        | The same group of fields or arguments travels together everywhere. | Combine them into a single named structure.             |
+| Primitive stand-in     | Raw strings or numbers represent domain concepts (IDs, currency).  | Wrap or type the concept explicitly.                    |
+| Scattered branching    | Identical `switch` or `if/else` chains on the same tag reappear.   | Consolidate into a lookup map or polymorphic dispatch.  |
+| Shotgun edits          | One conceptual change forces small tweaks across many files.       | Co-locate tightly coupled pieces in one module.         |
+| Mixed responsibilities | Single file modified for several unrelated concerns.               | Partition so each module has one axis of change.        |
+| Premature flexibility  | Flags, callbacks, or hooks unused by current requirements.         | Strip them out until an actual caller needs them.       |
+| Deep call chain        | Callers drill through `a.b().c().d()` exposing internal structure. | Add a focused method on the outer object to hide depth. |
+| Pass-through wrapper   | Helper or class that merely forwards calls unchanged.              | Invoke the underlying target directly.                  |
+| Broken inheritance     | Subclass ignores or stubs out most inherited behavior.             | Replace inheritance with explicit composition.          |
+| Distant mutable state  | Shared module/global variables mutated across multiple functions.  | Return values instead and narrow state to local scope.  |

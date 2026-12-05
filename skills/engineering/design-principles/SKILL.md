@@ -1,108 +1,121 @@
 ---
 name: design-principles
-description: 'Design and test-first coding: shape types, data, and boundaries before code, give each piece of state one owner, subtract before adding, and write tests that check behavior. Use when designing or changing a module, API, data model, or architecture, planning a feature, refactor, or migration, or writing tests (TDD).'
+description: 'Architecture and test-first development: define data models, types, and module boundaries before implementing, keep a single source of truth per state item, trim complexity before adding code, and verify behavior through tests. Use when planning features, refactoring, migrating APIs, designing modules or schemas, or practicing TDD.'
 ---
 
 # Design Principles
 
-Get the shape right before the code, then build it in small slices that each prove themselves.
-Scale the effort to the change: a one-line fix needs only "Smallest change" and "Done means"; a
-new module or feature runs the whole workflow.
+Settle the structure first, then deliver working increments that verify themselves one by one.
+Match the depth of process to the size of the task: a trivial patch only needs "Keep changes
+minimal" and "Definition of done", while a new subsystem or major feature uses the full sequence.
 
-**The repository's own rules come first.** If AGENTS.md, CLAUDE.md, CONTRIBUTING.md, ADRs, or
-rules files say how to design, test, or commit, follow them where they differ from this skill.
+**Repository conventions take precedence.** Whenever `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`,
+ADRs, or local rules specify design, testing, or commit practices, obey them over this guide.
 
-## Workflow
+## Process
 
-1. **Read before you shape.** Read every file the change touches, and their callers. Trace each
-   system the data passes through. Write the requirement as one sentence.
-2. **Redesign, don't bolt on.** Ask: "If this requirement had existed from the start, what would we
-   have built?" Build toward that answer, even if you deliver it in steps.
-3. **Sketch two shapes.** Before writing logic, write two different sketches (core types or data
-   shapes, function signatures, module boundaries; 10-20 lines each). Pick the one where each
-   piece of state has one owner, each task has one way to do it, callers need to know least, and
-   invalid states cannot be written down. If the two sketches look the same, you did not look.
-4. **Subtract first.** Remove the dead code, redundant checks, and duplicate paths the change
-   touches, as its own commit, before you add anything.
-5. **Build in vertical slices, test-first** (see Testing). One behavior per slice: failing test,
-   smallest code that passes, green, commit.
-6. **Converge on the end state.** When you replace an internal API, migrate every caller and delete
-   the old API in the same change. Keep a compatibility layer only for outside users who depend on
-   the old one. If a migration spans several commits, say where the build may break and run the
-   full checks at the end.
-7. **Prove it works** (see Done means).
+1. **Inspect before designing.** Open every affected file along with its callers, and follow the
+   data across every component it crosses. Summarize the goal in a single sentence.
+2. **Design cleanly rather than patching onto legacy shape.** Consider what the architecture would
+   look like if this requirement had been present on day one, then steer toward that design even
+   when shipping incrementally.
+3. **Compare two concrete options.** Draft two genuinely distinct outlines before coding (core
+   types or schemas, key signatures, and module edges, ~10-20 lines each). Favor the design that
+   assigns one owner to each state item, avoids parallel ways to achieve the same task, exposes
+   less surface area to callers, and makes illegal states unrepresentable. When both drafts look
+   nearly identical, push harder for a real alternative.
+4. **Clean up before extending.** Strip dead paths, redundant guards, and duplicate logic in the
+   area you are changing as a dedicated preliminary commit.
+5. **Deliver in thin test-first slices** (see Testing). Implement one observable behavior at a
+   time: red test, minimal passing code, green check, commit.
+6. **Finish internal migrations completely.** When replacing an internal interface, update every
+   caller and remove the legacy interface in the same effort. Retain shims only when external
+   consumers depend on them. If a migration requires multiple commits, note any temporarily broken
+   intermediate state and run the complete verification suite before finishing.
+7. **Verify with real output** (see Definition of done).
 
-## Principles
+## Core guidelines
 
-### Data and state
+### State and data modeling
 
-- **Data shape first.** Define the core types, list every read and write path, and pick
-  structures that fit the most common path. The logic should then be obvious.
-- **One owner per piece of state.** Derive values instead of syncing copies. A second flag that
-  must agree with the first is a bug waiting to happen.
-- **Model the domain in data.** Use a state machine instead of scattered booleans, a discriminated
-  union or lookup table instead of `if` chains spread across files, a reducer instead of ad hoc
-  mutation. Do not force it: keep plain code when the shape is local and stable, and distrust an
-  abstraction that adds a layer without removing branches or invalid states.
-- **Shared state between concurrent actors** (processes, tabs, async tasks, agents): ask what
-  happens if another actor writes at the same time. If the answer is not "nothing", isolate it or
-  give it a single writer (atomic rename, lock, queue).
+- **Start with the data layout.** Specify the primary structures, map all read and write flows, and
+  choose representations suited to the dominant access pattern so the surrounding logic stays
+  straightforward.
+- **Assign a single owner to every piece of state.** Compute derived fields on demand rather than
+  synchronizing mirrors; duplicated flags that must stay aligned routinely drift out of sync.
+- **Encode domain rules in structures.** Reach for explicit state machines over loose boolean
+  sets, tagged unions or dispatch maps over repeated `if` ladders across modules, and pure
+  transitions over scattered mutations. Stay pragmatic: plain local code wins when requirements
+  are narrow and stable, and skip abstractions that add indirection without eliminating branches
+  or impossible states.
+- **Protect concurrent writers.** Whenever multiple processes, tabs, async jobs, or agents touch
+  shared state, check what happens on simultaneous writes. Unless concurrent modification is
+  harmless, isolate the state or serialize writes via an atomic rename, lock, or queue.
 
-### Boundaries and types
+### Type safety and boundaries
 
-- **Validate at the boundary**: CLI arguments, config, environment variables, files, network
-  responses, external APIs, database rows, and model output. Parse raw input into typed values
-  once. Inside, trust the types: no repeated validation, no defensive null checks.
-- **Pure core, thin shell.** Business logic lives in pure functions with no I/O and no framework
-  imports. The CLI, handler, or hook only reads input, calls them, and writes output. Tests target
-  the pure functions.
-- **Let types reject bad states.** Give values that share a primitive but mean different things
-  their own type (or a JSDoc typedef). Handle every variant of a union, with a default branch that
-  fails. Derive types from the schema that owns the shape instead of writing a parallel one.
-- **Fail loudly with a next step.** At the boundary, reject bad input with a message that says what
-  to do. Do not swallow errors, retry blindly, or clamp values to hide a bad state.
+- **Parse once at the edges.** Validate untrusted inputs where they enter (CLI flags, config files,
+  environment variables, disk reads, HTTP payloads, third-party APIs, database records, and LLM
+  output), converting them into typed internal representations. Trust those types inside the core
+  instead of repeating defensive null checks everywhere.
+- **Keep domain logic pure and shells thin.** Isolate computation in pure functions free of I/O
+  and framework coupling. CLI entry points, HTTP handlers, and hooks should merely decode input,
+  invoke the core, and emit output. Aim unit tests directly at the pure core.
+- **Use types to block invalid combinations.** Distinguish primitives with different meanings via
+  dedicated types or JSDoc typedefs. Handle every union member exhaustively with a failing
+  fallback, and derive types directly from the authoritative schema instead of maintaining a
+  second hand-written copy.
+- **Reject errors clearly with recovery guidance.** At system edges, fail fast with an actionable
+  error explaining how to recover. Never silently swallow exceptions, loop retries blindly, or
+  clamp corrupt values to paper over broken state.
 
-### Size and readability
+### Simplicity and maintainability
 
-- **Smallest change that solves the problem.** Fewer lines beat elegant layers. Each decision
-  lives in one place; pass its result, not the inputs to decide again.
-- **No speculative generality.** No options, hooks, parameters, or validators that the requirement
-  does not need. Design for observed use.
-- **Keep reader load low.** Inline wrappers with one caller and layers that only forward. Prefer
-  return values over mutation and locals over module state. Test: can a newcomer answer "where does
-  X come from?" and "what can change X?" in 30 seconds?
-- **Build the lever.** For a repetitive or many-place change (rename across files, migration,
-  bulk check), write a small rerunnable script or codemod instead of editing by hand. Do the first
-  case by hand, then prove the script reproduces it. Never build a framework for it.
+- **Keep changes minimal.** Concise, direct code beats elaborate layering. Make each decision in
+  one location and forward the resulting value rather than passing raw inputs to re-evaluate later.
+- **Avoid building for hypothetical futures.** Skip unused flags, extension hooks, extra
+  parameters, or speculative checks; add flexibility only when concrete usage demands it.
+- **Optimize for the reader.** Remove single-caller wrappers and pass-through layers. Favor
+  returning new values over mutating arguments, and prefer local variables over module-level
+  state. A newcomer should be able to trace where any value originates and what mutates it within
+  half a minute.
+- **Automate repetitive edits.** When renaming across many files, migrating patterns, or running
+  bulk checks, write a small repeatable script rather than applying manual edits. Validate the
+  transformation on one case by hand, confirm the script reproduces it, and avoid turning the
+  script into a framework.
 
 ## Testing
 
-- **Loop per slice:** write one failing test for one behavior; run it and confirm it fails for the
-  right reason; write the least code that passes; run it again. Do not write all the tests first.
-- **Test at seams**: the public interface (exported function, CLI, HTTP endpoint, rendered UI).
-  Before writing tests, write down which seams you will test and what each one catches.
-- **Two imagined edits** decide whether a test is good. Break the behavior: the test must fail.
-  Change the internals but keep the behavior: the test must pass.
-- **Expected values come from the requirement** (a literal, a worked example, the spec), never from
-  recomputing them the way the code does.
-- **Mock only at system boundaries**: network, external services, the clock, randomness, slow or
-  destructive I/O. Never mock your own modules. Pass boundary dependencies in as parameters.
-- **Assert what callers branch on**: the error type or code, not the message wording. Pair "this
-  never happens" with a test where it would.
-- **No cheap seam?** Do not force a bad test (one that mostly tests mocks or needs production
-  state). Use the closest rerunnable check (a script, a CLI run on a fixture, browser automation)
-  and say so in your report, unless the repository requires a test.
-- **Never weaken an assertion to make code pass.** Change a test only when the required behavior
-  changed, and say why.
+- **Iterate one behavior at a time:** write a single failing test, verify it fails for the expected
+  reason, implement the minimal code needed to pass, and rerun. Avoid writing an entire test file
+  up front.
+- **Target public seams:** test through exported functions, CLI commands, HTTP routes, or rendered
+  views. Identify which seams you are exercising and which failure modes each covers before
+  writing assertions.
+- **Sanity-check tests with two mental mutations:** introducing a defect in behavior should break
+  the test, while refactoring internal implementation details should leave it passing.
+- **Derive expectations independently:** use concrete literals, hand-worked cases, or spec values
+  rather than mirroring production logic inside the test.
+- **Stub only external boundaries:** replace network calls, external APIs, clocks, RNGs, and slow
+  or destructive I/O by injecting dependencies as parameters. Do not mock internal modules you own.
+- **Assert on stable contracts:** check error classes or codes that callers handle rather than
+  brittle prose phrasing. Whenever you assume a case cannot happen, add a test exercising that
+  boundary.
+- **When no clean seam exists:** skip contrived tests that mostly verify mocks or require live
+  production state. Run the nearest reproducible check instead (fixture CLI invocation, script, or
+  browser check) and document it clearly, unless repo policy mandates a unit test.
+- **Do not dilute assertions to force a pass.** Modify an existing test only when the intended
+  behavior actually changed, and state why.
 
-Examples of good and bad tests, and how to mock: [references/testing.md](references/testing.md).
+Concrete examples of effective tests and boundary fakes live in
+[references/testing.md](references/testing.md).
 
-## Done means
+## Definition of done
 
-- **Check the real artifact**: run the feature, read the actual output or file, look at the diff.
-  "It compiles", a file timestamp, or your own summary is not evidence. When a check surprises you,
-  suspect the check before the system.
-- **Report the evidence**: the command you ran and what it printed. For a bug fix, show the test
-  failing before the fix and passing after.
-- **Update what describes the behavior**: docs, examples, types, and comments change in the same
-  commit as the code.
+- **Inspect the actual result:** execute the code path, inspect produced files or output, and read
+  your diff. Compilation alone, file timestamps, or summaries are insufficient proof. If a check
+  produces an unexpected outcome, verify the check itself before assuming the system is fine.
+- **Include concrete proof:** cite the exact commands executed and their observed output. For bug
+  fixes, record the failing test before the fix and the passing run afterward.
+- **Sync accompanying artifacts:** update documentation, usage examples, type definitions, and
+  comments in the same commit as the behavioral change.

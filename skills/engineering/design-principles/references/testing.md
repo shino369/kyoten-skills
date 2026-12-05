@@ -1,107 +1,118 @@
 # Testing reference
 
-Examples use Vitest-style JavaScript; the ideas apply to any test framework.
+Snippets below use Vitest syntax in JavaScript, though the patterns transfer to any test runner.
 
-## Behavior, not implementation
+## Test observable behavior, not internals
 
 ```javascript
-// Bad: pinned to an internal call. Renaming chargeCard() breaks it; a wrong total does not.
-test('checkout calls chargeCard', async () => {
-  const spy = vi.spyOn(payments, 'chargeCard');
-  await checkout(cart);
+// Weak: coupled to an internal helper. Renaming billCustomer() breaks it, yet a wrong amount passes.
+test('submitOrder invokes billCustomer', async () => {
+  const spy = vi.spyOn(billing, 'billCustomer');
+  await submitOrder(basket);
   expect(spy).toHaveBeenCalled();
 });
 
-// Good: asserts what the caller can see.
-test('checkout confirms an order for a valid cart', async () => {
-  const order = await checkout(cartWith({ price: 10 }), fakeGateway());
-  expect(order).toMatchObject({ status: 'confirmed', total: 10 });
+// Strong: verifies the outcome exposed to callers.
+test('submitOrder finalizes a valid basket', async () => {
+  const receipt = await submitOrder(
+    basketWith({ amount: 25 }),
+    stubProcessor()
+  );
+  expect(receipt).toMatchObject({ state: 'paid', total: 25 });
 });
 ```
 
-Signs a test is pinned to the implementation: it mocks your own modules, calls private helpers,
-asserts call order or call counts of internal functions, or reads the database directly instead of
-reading back through the interface.
+Typical signs of implementation coupling include mocking internal modules, invoking unexported
+helpers directly, checking exact internal call counts or ordering, and querying raw storage tables
+instead of reading back through the public API.
 
 ```javascript
-// Bad: checks storage behind the interface's back.
-const row = await db.get('SELECT * FROM users WHERE name = ?', 'Ana');
-expect(row).toBeDefined();
+// Weak: inspects backing storage directly instead of the API contract.
+const record = await store.get(
+  'SELECT * FROM accounts WHERE email = ?',
+  'lin@example.com'
+);
+expect(record).toBeDefined();
 
-// Good: reads back through the interface.
-const user = await createUser({ name: 'Ana' });
-expect(await getUser(user.id)).toMatchObject({ name: 'Ana' });
+// Strong: round-trips through the exposed interface.
+const account = await registerAccount({ email: 'lin@example.com' });
+expect(await findAccount(account.id)).toMatchObject({
+  email: 'lin@example.com',
+});
 ```
 
-## Tautological expected values
+## Avoid circular expected values
 
 ```javascript
-// Bad: recomputes the answer the way the code does, so it can never disagree.
-const items = [{ price: 10 }, { price: 5 }];
-expect(total(items)).toBe(items.reduce((s, i) => s + i.price, 0));
+// Weak: mirrors the production formula, so bugs in both cancel out.
+const lines = [{ cost: 12 }, { cost: 8 }];
+expect(sumCost(lines)).toBe(lines.reduce((acc, row) => acc + row.cost, 0));
 
-// Good: the expected value is a known literal.
-expect(total([{ price: 10 }, { price: 5 }])).toBe(15);
+// Strong: hard-codes the independently known answer.
+expect(sumCost([{ cost: 12 }, { cost: 8 }])).toBe(20);
 ```
 
-Also tautological: a snapshot accepted without reading it, a constant compared with itself, an
-assertion on data the test built and never passed through the code.
+Other circular checks to avoid: rubber-stamping unread snapshots, comparing a constant against
+itself, or asserting properties of an object the test constructed without ever running it through
+production code.
 
-## Failure paths
+## Covering error and edge paths
 
 ```javascript
-// Assert the type or code callers branch on, not the wording.
-await expect(loadConfig('missing.json')).rejects.toMatchObject({
+// Verify the machine-readable error code callers inspect, not free-form text.
+await expect(readSettings('absent.json')).rejects.toMatchObject({
   code: 'ENOENT',
 });
 
-// Pair "never happens" with the case where it would.
-test('dedupe keeps one copy when the same id arrives twice', () => {
-  expect(dedupe([{ id: 1 }, { id: 1 }])).toHaveLength(1);
+// Exercise invariants you claim should hold under duplicate or malformed inputs.
+test('uniqueById collapses duplicate entries with the same id', () => {
+  expect(uniqueById([{ id: 7 }, { id: 7 }])).toHaveLength(1);
 });
 ```
 
-## Mock only at system boundaries
+## Inject external boundaries instead of patching modules
 
-Mock what you do not control: network, external services, the clock, randomness, and slow or
-destructive I/O. Use real code for everything you own.
+Limit fakes to dependencies outside your control: remote HTTP services, third-party SDKs, system
+time, randomness, and expensive or destructive I/O. Run real code for everything inside the repo.
 
 ```javascript
-// Hard to test: the client is created inside.
-export async function sendInvoice(order) {
-  const mail = new MailClient(process.env.MAIL_KEY);
-  return mail.send(order.email, render(order));
+// Awkward to test: instantiates the transport internally.
+export async function dispatchNotice(ticket) {
+  const sender = new SmtpSender(process.env.SMTP_TOKEN);
+  return sender.deliver(ticket.recipient, formatNotice(ticket));
 }
 
-// Easy to test: the boundary is a parameter.
-export async function sendInvoice(order, mail) {
-  return mail.send(order.email, render(order));
+// Clean to test: accepts the boundary as an argument.
+export async function dispatchNotice(ticket, sender) {
+  return sender.deliver(ticket.recipient, formatNotice(ticket));
 }
 
-test('sendInvoice mails the rendered invoice to the customer', async () => {
-  const sent = [];
-  await sendInvoice(order, {
-    send: async (to, body) => sent.push({ to, body }),
+test('dispatchNotice sends formatted text to the ticket recipient', async () => {
+  const outbox = [];
+  await dispatchNotice(ticket, {
+    deliver: async (address, text) => outbox.push({ address, text }),
   });
-  expect(sent).toEqual([
-    { to: 'ana@example.com', body: expect.stringContaining('Total: 10') },
+  expect(outbox).toEqual([
+    { address: 'lin@example.com', text: expect.stringContaining('Amount: 25') },
   ]);
 });
 ```
 
-Give each external operation its own function (`getUser`, `createOrder`) rather than one generic
-`request(path, options)`. Each fake then returns one shape, with no branching inside the fake.
+Prefer narrow operation-specific ports (`fetchProfile`, `saveInvoice`) over a catch-all
+`callApi(route, payload)` wrapper so each test double returns one straightforward shape without
+conditional routing logic.
 
-## Making the clock and randomness deterministic
+## Controlling time and randomness
 
 ```javascript
 vi.useFakeTimers();
 try {
-  vi.setSystemTime(new Date('2026-01-15T09:00:00Z'));
-  // ... act and assert ...
+  vi.setSystemTime(new Date('2026-03-20T12:00:00Z'));
+  // ... run code under test and assert ...
 } finally {
   vi.useRealTimers();
 }
 ```
 
-Pass a seed or a random function into code that shuffles or samples, so a test can fix it.
+Accept an optional seed or PRNG callback in shuffling or sampling utilities so tests stay
+reproducible.

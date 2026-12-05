@@ -1,173 +1,187 @@
 ---
 name: code-review
-description: 'Review a diff, branch, or PR on two separate axes (spec and standards), with a failure scenario and a fix for every finding; or diagnose a bug, crash, failing or flaky test, or slowdown with a reproduce-first loop. Use when asked to review code or a PR, hunt for bugs, debug, or find why something fails or is slow.'
+description: 'Audit a diff, branch, or PR along two independent axes (spec compliance and engineering standards), attaching a concrete failure case and fix to every issue; or troubleshoot a bug, crash, flaky test, or latency regression using a reproduce-first loop. Use when asked to review code or PRs, hunt defects, debug failures, or investigate slowdowns.'
 ---
 
-# Code Review and Diagnosis
+# Code Review and Troubleshooting
 
-Two modes:
+This skill supports two workflows:
 
-- **Review**: find what is wrong in a change (a diff, a branch, a PR).
-- **Diagnose**: find why a known symptom happens, then fix its root cause.
+- **Review**: evaluate a proposed change (patch, branch, or pull request) for defects and gaps.
+- **Diagnose**: isolate why an observed defect happens and repair its underlying cause.
 
-A review that suspects a bug confirms it with Diagnose step 1 when the check is cheap.
+During a review, if you suspect a defect and can verify it quickly, use Diagnose step 1 to confirm
+it.
 
-**The repository's own procedure comes first.** If AGENTS.md, CONTRIBUTING.md, or a review command
-or reviewer role defines how reviews run, use it; this skill is the method inside it. Never edit
-code during a review unless you were asked to fix.
+**Follow repository policy first.** When `AGENTS.md`, `CONTRIBUTING.md`, a project review command,
+or a dedicated reviewer role defines the review process, operate inside it. Do not modify files
+during a review unless explicitly instructed to apply fixes.
 
 ## Review
 
-### 1. Pin the scope
+### 1. Establish scope
 
-- **Base**: what the user named; otherwise the merge-base with the default branch. Diff:
-  `git diff --merge-base <base>`, plus untracked files from `git ls-files --others
---exclude-standard` (or `gh pr diff <n>` / `git diff <base>...<head>` for a PR). Commits:
-  `git log --oneline <base>..HEAD`. If the base does not resolve or the diff is empty, stop and say
-  so.
-- **Spec**: the issue or PR description linked from the commits, a plan or spec file for this
-  branch, or the user's request. If there is none, the Spec axis says "no spec"; do not invent one.
-- **Standards**: AGENTS.md, CLAUDE.md, CONTRIBUTING.md, coding-standards files, rules folders, and
-  lint configs. Skip anything a linter or formatter already enforces.
+- **Diff target**: use the base the user specified, or default to the merge-base with the default
+  branch. Inspect `git diff --merge-base <base>` alongside untracked files via
+  `git ls-files --others --exclude-standard` (or `gh pr diff <n>` / `git diff <base>...<head>`
+  when reviewing a PR). Inspect commit history with `git log --oneline <base>..HEAD`. Stop and
+  report if the base ref is invalid or no changes exist.
+- **Specification**: locate the linked issue, PR description, branch plan/spec, or user prompt. If
+  none exists, note "no spec" on the Spec axis rather than guessing intent.
+- **Repository standards**: gather `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, style docs, rule
+  directories, and linter configs. Omit checks already enforced automatically by lint or format
+  tools.
 
-### 2. Review with fresh eyes
+### 2. Preserve an independent perspective
 
-A reviewer who saw the author's reasoning shares its blind spots. If you wrote or planned the
-change and your harness can start a subagent, give it only the diff command, the spec location, the
-standards files, and this skill, never your summary of the change. For a large diff (roughly 300+
-changed lines), run the two axes as two separate subagents. Without subagents, say so, and review
-from the diff on disk, not from memory.
+Reviewing your own reasoning carries the same blind spots that produced the code. Whenever you
+authored or designed the change and subagents are available, delegate the review to a clean
+subagent given only the diff command, spec path, standards files, and this skill, never your own
+narrative summary. For substantial diffs (~300+ modified lines), split Spec and Standards across
+two parallel subagents. If subagents are unavailable, state that limitation and read the actual
+diff directly rather than relying on recollection.
 
-### 3. Check both axes
+### 3. Evaluate both axes independently
 
-**Spec axis: does it do what was asked?**
+**Spec axis: does the change match what was requested?**
 
-- Each requirement: met, partial, or missing. Quote the spec line.
-- Behavior nobody asked for (scope creep).
-- Implemented, but wrong.
+- Mark each requirement as satisfied, incomplete, or absent, quoting the exact spec clause.
+- Flag unrequested behavior changes (scope drift).
+- Identify requirements that are present in code yet behave incorrectly.
 
-**Standards axis: is it built the way this repo builds things?**
+**Standards axis: does the implementation meet engineering quality bars?**
 
-- **Bugs**: wrong output, unhandled errors and rejections, off-by-one, empty, huge, or non-ASCII
-  input, time zones, partial failure, races, retries that repeat an effect.
-- **Security**: shell, SQL, or HTML injection; path traversal; secrets in code or logs; trusting
-  external data, including model output.
-- **Design**: state with two owners, validation in the wrong layer, duplicated logic, layers that
-  only forward, options nobody needs. Flag only what will cause bugs or block the next change.
-- **Tests**: new branches without tests, loosened assertions, tests that still pass with the code
-  removed, expected values recomputed the way the code does, mocks of the repo's own modules.
-- **Documented standards**: cite the file and the rule.
-- **Smells**: judgment calls, and the repo's documented standards override them. See
+- **Correctness**: inaccurate results, uncaught errors or rejected promises, boundary/off-by-one
+  slips, empty/oversized/non-ASCII inputs, timezone mishandling, partial writes, concurrency races,
+  and non-idempotent retries.
+- **Security**: command, SQL, or HTML injection; path traversal; leaked credentials in source or
+  logs; unvalidated external or model-generated input.
+- **Architecture**: duplicated state ownership, validation placed in the wrong layer, copy-pasted
+  logic, pass-through wrappers, and unused configurability. Raise only issues that risk defects or
+  impede upcoming changes.
+- **Test quality**: untested branches, weakened assertions, tests that pass even if the feature is
+  stripped out, circular expected-value calculations, and mocks of internal modules.
+- **Repo rules**: reference the exact standard file and rule violated.
+- **Code smells**: subjective heuristics overridden by explicit repo rules; consult
   [references/smells.md](references/smells.md).
 
-Keep the two axes separate in the report; do not merge or rerank across them. A change can follow
-every standard and still build the wrong thing, or do exactly what was asked and break conventions.
+Report the Spec and Standards axes separately without merging or cross-ranking them. An
+implementation can be spotless stylistically while missing the spec, or satisfy every requirement
+while breaking repository conventions.
 
-### 4. Prove every finding
+### 4. Substantiate every issue
 
-For each candidate, before you write it down:
+Validate each candidate finding before including it:
 
-1. **Failure scenario**: concrete input or state, then the wrong result. If you cannot write one,
-   drop the finding or list it as a question.
-2. **Check it against the code** once more: the callers, and any existing test that would catch it.
-3. **Confirm cheap bugs**: when a test or command can show it in a minute, run it and mark the
-   finding confirmed; otherwise mark it suspected.
-4. **Concrete fix**: the code or the exact change, not "consider handling this".
-5. **Severity, in proportion**:
-   - **must-fix**: data loss, a security hole, a crash or wrong result on a normal path, or a
-     missed requirement.
-   - **high**: wrong result on a plausible edge path, or risky logic with no test.
-   - **medium**: an unlikely edge case, or a maintainability problem that will cause bugs.
-   - **low**: naming, style, smells.
+1. **Concrete failure case**: specify an exact input or state and the resulting broken behavior. If
+   you cannot construct one, omit the item or phrase it as an open question.
+2. **Re-verify against source**: inspect callers and existing tests to confirm the bug is actually
+   reachable and uncovered.
+3. **Verify cheaply when possible**: if a quick test or command can demonstrate the issue within a
+   minute, run it and tag the finding `confirmed`; otherwise tag it `suspected`.
+4. **Actionable remedy**: supply concrete code or an exact edit instead of vague suggestions like
+   "consider checking this".
+5. **Calibrated severity**:
+   - **must-fix**: data corruption or loss, security vulnerability, normal-path crash or wrong
+     output, or an unfulfilled core requirement.
+   - **high**: wrong behavior on a realistic edge case, or fragile logic lacking test coverage.
+   - **medium**: narrow edge case or structural flaw likely to introduce future defects.
+   - **low**: readability, naming, or minor smells.
 
-For must-fix and high findings, a second pass (ideally a fresh subagent) tries to refute each one
-against the code. Keep only what survives.
+Run a skeptical second check (preferably in a fresh subagent) on all `must-fix` and `high` items
+to attempt refutation against the code; keep only findings that hold up.
 
-### 5. Report
+### 5. Output format
 
 ```markdown
 ## Spec
 
-- [must-fix] src/sync.js:30: the spec says "sync stops after 3 failed attempts"; the loop retries
-  forever. Scenario: the server is down, so the client retries every second until it is killed.
-  Fix: stop after the third failure and show the error.
+- [must-fix] src/uploader.js:28: spec requires "abort upload after 3 failed retries", but the
+  while-loop has no cap. Scenario: when the endpoint returns 503, the worker loops indefinitely.
+  Fix: track attempt count, exit after attempt 3, and surface the last error.
 
 ## Standards
 
-- [must-fix, confirmed] src/sync.js:42: a retry resends a batch the server already stored.
-  Scenario: the first POST times out after the server saved it, so the batch is stored twice.
-  Fix: send an idempotency key and have the server ignore repeats.
-- [low] src/sync.js:10: `data2` does not say what it holds. Fix: rename it to `pendingBatch`.
+- [must-fix, confirmed] src/uploader.js:49: retry re-submits a chunk the backend already accepted.
+  Scenario: response times out after server commit, causing duplicate chunk records.
+  Fix: attach a per-chunk idempotency token and deduplicate on the server.
+- [low] src/uploader.js:12: `buf2` obscures its role. Fix: rename to `queuedChunk`.
 
-Summary: 1 spec, 2 standards findings. Worst spec issue: endless retries. Worst standards
-issue: duplicate batches on retry.
+Summary: 1 spec, 2 standards findings. Worst spec issue: unbounded retry loop. Worst standards
+issue: duplicate chunk writes on retry.
 ```
 
-Zero findings is a valid result. Do not pad.
+Reporting zero issues is completely fine; never invent filler findings.
 
 ## Diagnose
 
-### 1. Build a feedback loop first
+### 1. Establish a fast reproducer first
 
-This is most of the work. Before you read code for theories, get one command that shows the user's
-exact symptom and can go red (broken) or green (fixed). Try, roughly in this order:
+Invest most of your upfront effort here. Before theorizing from source code, create a single
+command that exhibits the reported failure and flips cleanly between failing and passing. Work
+through options roughly in this order:
 
-1. A failing test at a seam that reaches the bug.
-2. A CLI run on a fixture input, diffed against the expected output.
-3. An HTTP request script against a running server.
-4. A headless browser script that asserts on the page, console, or network.
-5. A replay of a captured request, payload, or log through the code path.
-6. A minimal harness that calls the failing path with real inputs.
-7. A property or fuzz loop for "sometimes wrong" bugs.
-8. `git bisect run <check>` when a known-good version exists.
-9. A differential run: the same input through the old and new version or config, then diff.
+1. A focused failing test at a seam hitting the faulty path.
+2. A CLI execution against a minimal fixture compared to expected output.
+3. A scripted HTTP call against a live server instance.
+4. A headless browser check asserting DOM, console, or network state.
+5. Replaying a recorded payload, request, or log entry through the target code.
+6. A tiny standalone script invoking the failing function with real inputs.
+7. A randomized/property loop for intermittent failures.
+8. `git bisect run <cmd>` whenever a clean historical commit is available.
+9. Differential execution: feed identical input to working vs broken versions/configs and diff.
 
-Make the loop **fast** (seconds), **sharp** (it asserts the symptom, not "did not crash"), and
-**deterministic** (fix the time, seed randomness, isolate files and network). For a flaky bug, raise
-the reproduction rate (loop it 100 times, run in parallel, add load) until it fails often enough
-to study. If a person must click, script the steps as prompts the user answers, and print the
-answers as `KEY=VALUE` lines you can read.
+Aim for a loop that is **quick** (seconds), **specific** (checks the actual defect rather than
+mere exit status), and **repeatable** (pinned clock, fixed PRNG seed, isolated temp paths and
+network). For intermittent bugs, amplify failure odds (100x iterations, parallel runs, added
+contention) until it triggers reliably. If manual UI clicks are unavoidable, script interactive
+prompts that emit parseable `KEY=VALUE` lines.
 
-If you cannot build a loop, stop and say so. List what you tried and ask for access to an
-environment that reproduces it, a redacted log or recording, or permission to add temporary
-instrumentation. Do not guess at a cause without a loop.
+If no reproducer can be constructed, halt and report transparently: document what you attempted and
+request access to a reproducing environment, sanitized logs/captures, or approval for temporary
+logging. Never speculate on fixes without a reproducer.
 
-Redact secrets in every command, log, and output you show (`<REDACTED>`); keep credentials in
-environment variables.
+Scrub sensitive values from all printed commands, logs, and outputs (`<REDACTED>`); supply
+credentials exclusively through environment variables.
 
-### 2. Reproduce, then minimize
+### 2. Verify and shrink the reproducer
 
-Confirm the loop shows the user's symptom, not a different failure nearby. Then remove inputs,
-config, and steps one at a time, rerunning after each, until every remaining piece is needed.
+Ensure the loop triggers the exact reported issue rather than an unrelated nearby error. Then
+strip away parameters, configuration, and setup steps incrementally, re-running each time, until
+every remaining element is essential.
 
-### 3. Hypothesize
+### 3. Form testable hypotheses
 
-Write 3-5 ranked hypotheses before testing any. Each one must predict something: "If X is the
-cause, then changing Y makes the bug disappear." A hypothesis without a prediction is a guess;
-sharpen it or drop it. Show the list to the user if they are around; do not wait if they are not.
+List 3-5 prioritized hypotheses before running experiments. Each hypothesis needs an explicit
+falsifiable prediction: "If cause X holds, altering Y will eliminate the symptom." Refine or
+discard any conjecture that lacks a concrete prediction. Share the ranked list when the user is
+present; proceed immediately if working unattended.
 
-### 4. Probe one variable at a time
+### 4. Test one factor at a time
 
-Prefer a debugger or REPL, then targeted logs at the boundaries that tell hypotheses apart. Never
-log everything and grep. Tag temporary logs with one unique prefix (`[DEBUG-a4f2]`) so cleanup is
-one search. For performance, measure a baseline first (timer, profiler, query plan), then bisect.
+Start with a debugger or REPL, falling back to surgical logs at module boundaries that separate
+competing hypotheses. Avoid blanket logging and grepping. Mark temporary log statements with a
+single unique tag (`[DBG-7c1e]`) for effortless removal. For latency or throughput regressions,
+capture a baseline first (timings, flamegraph, query plan) before bisecting.
 
-### 5. Fix the root cause
+### 5. Repair the underlying cause
 
-- The root cause is the **first** place the system did something wrong. Ask whether the state that
-  triggered the symptom is legitimate. If yes, handle it where the code broke. If it should never
-  exist, a check at the symptom only hides the bug: find what produced the state. Guards, retries,
-  swallowed errors, and clamped values are the usual hiding places.
-- **Fix the pattern**: search for the same fault elsewhere and fix those too.
-- **Regression test first**, at a seam that reproduces the real pattern. Watch it fail, fix, watch
-  it pass, then rerun the original loop. If no seam can reproduce it, say so: that is a design
-  finding.
-- **Two failed fixes that share an assumption?** Stop fixing. Write the shared assumption down as
-  one sentence and test it directly before the next attempt.
+- Locate the **earliest** point where invalid state or wrong behavior originates. Decide whether
+  the triggering state is valid input: if valid, fix the consumer; if impossible by invariant,
+  guarding at the crash site merely masks the flaw; trace backward to whatever created that state.
+  Watch out for band-aid guards, blind retries, swallowed exceptions, and silent clamping.
+- **Check siblings**: scan the codebase for the same defect pattern and repair all instances.
+- **Write the regression test first** at a realistic seam. Confirm it fails, implement the repair,
+  confirm it passes, and re-run the original reproducer. If no testable seam exists, record that
+  as a design limitation.
+- **Break deadlocks early**: after two unsuccessful fix attempts resting on the same assumption,
+  pause, state that assumption explicitly in one line, and verify it directly before trying again.
 
-### 6. Clean up and report
+### 6. Verify cleanup and summarize
 
-- The original loop passes, and so does the regression test (or the missing seam is written down).
-- A search for the debug prefix finds nothing; throwaway harnesses are deleted.
-- Report the root cause (which hypothesis held), the evidence, the fix, and one always-on signal
-  (a log line, an assertion, a metric) that would have shown the cause at first look.
+- Confirm both the original reproducer and the new regression test pass (or explain the missing
+  seam).
+- Verify zero occurrences of the temporary debug tag remain and remove any throwaway scripts.
+- Summarize the verified root cause (identifying which hypothesis won), the supporting evidence,
+  the implemented fix, and one permanent diagnostic signal (log entry, assertion, or metric) that
+  would surface the issue immediately next time.
