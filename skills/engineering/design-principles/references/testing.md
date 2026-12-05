@@ -96,9 +96,12 @@ Give each external operation its own function (`getUser`, `createOrder`) rather 
 
 ```javascript
 vi.useFakeTimers();
-vi.setSystemTime(new Date('2026-01-15T09:00:00Z'));
-// ... act and assert ...
-vi.useRealTimers();
+try {
+  vi.setSystemTime(new Date('2026-01-15T09:00:00Z'));
+  // ... act and assert ...
+} finally {
+  vi.useRealTimers();
+}
 ```
 
 Pass a seed or a random function into code that shuffles or samples, so a test can fix it.

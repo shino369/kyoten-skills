@@ -22,8 +22,9 @@ code during a review unless you were asked to fix.
 
 - **Base**: what the user named; otherwise the merge-base with the default branch. Diff:
   `git diff --merge-base <base>`, plus untracked files from `git ls-files --others
---exclude-standard`. Commits: `git log --oneline <base>..HEAD`. If the base does not resolve or
-  the diff is empty, stop and say so.
+--exclude-standard` (or `gh pr diff <n>` / `git diff <base>...<head>` for a PR). Commits:
+  `git log --oneline <base>..HEAD`. If the base does not resolve or the diff is empty, stop and say
+  so.
 - **Spec**: the issue or PR description linked from the commits, a plan or spec file for this
   branch, or the user's request. If there is none, the Spec axis says "no spec"; do not invent one.
 - **Standards**: AGENTS.md, CLAUDE.md, CONTRIBUTING.md, coding-standards files, rules folders, and

@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Guards what every installer and harness relies on: a SKILL.md whose name
@@ -28,7 +28,9 @@ function listSkills() {
 
 /** Reads top-level `key: value` pairs, folding indented continuation lines. */
 export function parseFrontmatter(text) {
-  const match = /^---\n([\s\S]*?)\n---\n/.exec(text.replace(/\r\n/g, '\n'));
+  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(
+    text.replace(/\r\n/g, '\n')
+  );
   if (!match) return null;
   /** @type {Record<string, string>} */
   const fields = {};
@@ -79,6 +81,14 @@ export function relativeLinks(markdown) {
     .map((t) => t.split('#')[0]);
 }
 
+/** Whether `target` (relative to `file`) stays inside `dir` and exists. */
+export function resolvesInsideSkill(dir, file, target) {
+  const resolved = resolve(dirname(file), target);
+  const rel = relative(dir, resolved);
+  const inside = !rel.startsWith('..') && !isAbsolute(rel);
+  return inside && existsSync(resolved);
+}
+
 const skills = listSkills();
 
 test('parseFrontmatter reads quoted, folded, and missing frontmatter', () => {
@@ -99,6 +109,20 @@ test('relativeLinks skips URLs, anchors, and code', () => {
   ).toEqual(['references/a.md']);
 });
 
+test('resolvesInsideSkill rejects links escaping the skill folder', () => {
+  const skillDir = join(skillsDir, 'engineering', 'code-review');
+  const skillMd = join(skillDir, 'SKILL.md');
+  expect(resolvesInsideSkill(skillDir, skillMd, 'references/smells.md')).toBe(
+    true
+  );
+  expect(resolvesInsideSkill(skillDir, skillMd, '../../../README.md')).toBe(
+    false
+  );
+  expect(resolvesInsideSkill(skillDir, skillMd, 'references/missing.md')).toBe(
+    false
+  );
+});
+
 describe.each(skills)('$category/$name', ({ category, name, dir }) => {
   const skillMd = join(dir, 'SKILL.md');
   const text = existsSync(skillMd) ? readFileSync(skillMd, 'utf8') : '';
@@ -115,13 +139,13 @@ describe.each(skills)('$category/$name', ({ category, name, dir }) => {
   });
 
   test('stays model-invocable', () => {
-    expect(fields['disable-model-invocation']).not.toBe('true');
+    expect(fields['disable-model-invocation']?.toLowerCase()).not.toBe('true');
   });
 
-  test('has relative links that resolve', () => {
+  test('has relative links that resolve inside the skill folder', () => {
     const missing = markdownFiles(dir).flatMap((file) =>
       relativeLinks(readFileSync(file, 'utf8'))
-        .filter((target) => !existsSync(join(dirname(file), target)))
+        .filter((target) => !resolvesInsideSkill(dir, file, target))
         .map((target) => `${relative(repoRoot, file)} -> ${target}`)
     );
     expect(missing).toEqual([]);
