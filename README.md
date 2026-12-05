@@ -6,6 +6,7 @@ under `skills/` and `hooks/`:
 
 - `skills/dependencies/` — pnpm dependency and security maintenance (included in `kyoten` by default)
 - `skills/translation/` — EN ↔ JA ↔ zh-TW trilingual translation (included in `kyoten` by default)
+- `skills/engineering/` — design and test-first coding, code review and bug diagnosis, and primary-source research (included in `kyoten` by default)
 - `skills/creative/` — image cutout/recolouring, Unity/KiriKiri game image extraction, PSD flat-colour cleanup, image-to-Live2D rigging, and local Japanese TTS (opt-in)
 - `hooks/` — opt-in lifecycle hook plugins for `kyoten plugin` (e.g. `kyoten-voice` Japanese speech Stop hook)
 
@@ -13,7 +14,7 @@ under `skills/` and `hooks/`:
 
 ### In kyoten (recommended)
 
-The default set (dependencies + translation) is pinned in kyoten's `skills-lock.json` and installed
+The default set (dependencies, translation, and engineering) is pinned in kyoten's `skills-lock.json` and installed
 by `kyoten init` / `pnpm workspace:setup`. Add opt-in skills with
 [`kyoten plugin`](https://github.com/shino369/kyoten/blob/main/docs/plugins.md); it records them in
 the git-ignored `skills-lock.local.json`, links them for every harness, and keeps them across
@@ -41,6 +42,7 @@ npx skills add shino369/kyoten-skills
 
 # Pick specific skills
 npx skills add shino369/kyoten-skills --skill dependency-update security-update translation-expertise
+npx skills add shino369/kyoten-skills --skill design-principles code-review grounded-research
 npx skills add shino369/kyoten-skills --skill transparent-background --agent claude-code codex -y
 
 # with pnpm
@@ -61,6 +63,21 @@ pnpm dlx skills add shino369/kyoten-skills --skill japanese-tts --agent claude-c
 | Skill                                                                        | Description                                                                                            | Runtime |
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------- |
 | [`translation-expertise`](skills/translation/translation-expertise/SKILL.md) | House styles, 1:1 structural parity, and JA/zh-TW terminology trap guards for EN/JA/zh-TW translation. | None    |
+
+### Engineering (`skills/engineering/`) — Default in `kyoten`
+
+Agents load these on their own when the task fits. Each defers to the repository's own rules
+(AGENTS.md, CONTRIBUTING.md) where they differ.
+
+| Skill                                                                | Description                                                                                                                                                            | Runtime |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| [`design-principles`](skills/engineering/design-principles/SKILL.md) | Shape types, data, and boundaries before code; one owner per piece of state; subtract before adding; test-first with tests that check behavior.                        | None    |
+| [`code-review`](skills/engineering/code-review/SKILL.md)             | Two-axis review (spec and standards) with a failure scenario and a fix for every finding, plus a reproduce-first loop for diagnosing bugs, flaky tests, and slowdowns. | `git`   |
+| [`grounded-research`](skills/engineering/grounded-research/SKILL.md) | Primary-source research sized from one lookup to parallel subagents; writes a cited answer with an Unresolved list.                                                    | None    |
+
+Written for kyoten from ideas in [pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT,
+Lauren Tan), [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock), and
+[google-gemini/demolab](https://github.com/google-gemini/demolab) `deep-research` (Apache-2.0).
 
 ### Creative (`skills/creative/`) — Opt-in
 
