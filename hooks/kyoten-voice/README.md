@@ -9,7 +9,7 @@ Speak the coding agent's final Japanese reply aloud using local
 long-reply summarization, optional mid-task progress notes, and an optional full LLM rewrite
 mode (`"jev": false`) that turns file paths and commands into natural spoken words.
 
-Supports **Claude Code** (including `dscc`), **Codex**, and **Antigravity CLI (`agy`)** on
+Supports **Claude Code** (including `dscc`), **Codex**, **DeepSeek Harness (`dsh`)**, and **Antigravity CLI (`agy`)** on
 **macOS (Apple Silicon / Metal)** and **Windows 11 (Vulkan, e.g. RTX 5090)**.
 
 ---
