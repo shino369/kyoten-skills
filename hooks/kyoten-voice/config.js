@@ -64,12 +64,39 @@ const SPEECH_DEFAULT = {
   win32: '~/AppData/Local/Programs/speech.cpp/current/speech.exe',
 };
 
+/** Default voice file when running an Irodori-TTS model (distinct codec from Drama-3). */
+export const IRODORI_DEFAULT_VOICE_FILE = 'voices/echan-irodori.voice.gguf';
+
+export const IRODORI_DEFAULTS = {
+  /** Optional style caption passed as `instructions` (steers delivery over the voice file). Empty omits it. */
+  instructions: '',
+  /** Optional diffusion step count (`null` uses the model default: 4 for MF, 40 for RF; 16 balances RF speed/quality). */
+  steps: /** @type {number | null} */ (null),
+  /** Optional speaking rate multiplier (`null` uses the model default 1.0; valid 0.25–4.0). */
+  speed: /** @type {number | null} */ (null),
+  /** Map Drama `[tag]` names to Irodori inline emoji; unmapped tags are stripped so Irodori never reads them aloud. */
+  tagEmoji: /** @type {Record<string, string>} */ ({
+    '[甘えるように]': '😊',
+    '[優しく]': '🫶',
+    '[からかうように]': '😏',
+    '[呆れたように]': '🙄',
+    '[囁き]': '👂',
+    '[心配そうに]': '🥺',
+    '[得意げに]': '😎',
+  }),
+};
+
 export const DEFAULTS = {
   speech: SPEECH_DEFAULT.posix,
+  /** TTS engine family: `'auto'` detects `'irodori'` from the model name, otherwise `'drama'`. */
+  engine: /** @type {'auto' | 'drama' | 'irodori'} */ ('auto'),
+  /** Optional `speech serve --device` value (`auto`, `gpu`, `cpu`, or a `speech devices` name); null omits the flag. */
+  device: /** @type {string | null} */ (null),
   model: '~/Models/drama-3-japanese/Drama-35B-A3B-Japanese-v3-Q4_K.gguf',
   voiceFile: 'voices/echan.voice.gguf',
   voice: 'echan',
   port: 8199,
+  irodori: IRODORI_DEFAULTS,
   maxChars: 600,
   /**
    * Max characters per synthesis request. Keeping takes <= 50 chars lowers
@@ -153,7 +180,36 @@ export const DEFAULTS = {
   },
 };
 
-/** @typedef {typeof DEFAULTS} VoiceConfig */
+/** @typedef {Omit<typeof DEFAULTS, 'engine'> & { engine: 'drama' | 'irodori' }} VoiceConfig */
+
+/**
+ * Resolve the TTS engine family (`'drama'` or `'irodori'`) from an explicit
+ * setting or the model name/path.
+ *
+ * @param {string} model
+ * @param {string} [explicit]
+ * @returns {'drama' | 'irodori'}
+ */
+export function detectEngine(model, explicit = 'auto') {
+  if (explicit === 'irodori' || explicit === 'drama') return explicit;
+  return /irodori/i.test(path.basename(model)) ? 'irodori' : 'drama';
+}
+
+/**
+ * Whether `model` is a filesystem path rather than a `speech models` catalog
+ * name such as `irodori-tts-mf` or `irodori-tts:q8_0`.
+ *
+ * @param {string} model
+ */
+function isModelPath(model) {
+  return (
+    model === '~' ||
+    model.startsWith('~/') ||
+    model.includes('/') ||
+    model.includes('\\') ||
+    /\.gguf$/i.test(model)
+  );
+}
 
 /**
  * @param {string} p
@@ -178,7 +234,7 @@ export function loadConfig(
   home = os.homedir(),
   platform = process.platform
 ) {
-  /** @type {Partial<VoiceConfig>} */
+  /** @type {Partial<typeof DEFAULTS>} */
   let user = {};
   try {
     user = JSON.parse(read(path.join(dir, 'config.json'), 'utf8'));
@@ -196,6 +252,14 @@ export function loadConfig(
   };
   const make = { ...DEFAULTS.make, ...(user.make ?? {}) };
   const spoken = { ...DEFAULTS.spoken, ...(user.spoken ?? {}) };
+  const irodori = {
+    ...IRODORI_DEFAULTS,
+    ...(user.irodori ?? {}),
+    tagEmoji: {
+      ...IRODORI_DEFAULTS.tagEmoji,
+      ...(user.irodori?.tagEmoji ?? {}),
+    },
+  };
   const rawProgress = /** @type {unknown} */ (user.progress);
   const progress =
     typeof rawProgress === 'boolean'
@@ -208,10 +272,17 @@ export function loadConfig(
           };
   const speech =
     platform === 'win32' ? SPEECH_DEFAULT.win32 : SPEECH_DEFAULT.posix;
+  const rawModel = user.model ?? DEFAULTS.model;
+  const engine = detectEngine(rawModel, user.engine ?? DEFAULTS.engine);
+  const defaultVoiceFile =
+    engine === 'irodori' ? IRODORI_DEFAULT_VOICE_FILE : DEFAULTS.voiceFile;
   const config = {
     ...DEFAULTS,
     speech,
+    voiceFile: defaultVoiceFile,
     ...user,
+    engine,
+    irodori,
     style,
     tagger,
     make,
@@ -229,7 +300,9 @@ export function loadConfig(
     config.speech.includes('/') || config.speech.includes('\\')
       ? resolvePath(config.speech, dir, home)
       : config.speech;
-  config.model = resolvePath(config.model, dir, home);
+  config.model = isModelPath(config.model)
+    ? resolvePath(config.model, dir, home)
+    : config.model;
   config.voiceFile = resolvePath(config.voiceFile, dir, home);
   config.tagger.local.model = resolvePath(config.tagger.local.model, dir, home);
   return config;

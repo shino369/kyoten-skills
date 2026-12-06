@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from './config.js';
+import { IRODORI_DEFAULTS, loadConfig } from './config.js';
 import { claimGeneration, isCurrentGeneration, stopRecorded } from './proc.js';
 import { needsSpoken, spokenParts } from './spoken.js';
 import { pickTags, rulesTag } from './tag.js';
@@ -565,6 +565,60 @@ export function shouldUseSpoken(job, requests, config) {
 }
 
 /**
+ * Convert Drama `[tag]` markers into Irodori-TTS inline emoji so Irodori never
+ * reads bracketed tag names aloud. Unmapped tags are stripped.
+ *
+ * @param {string} input
+ * @param {Record<string, string>} [tagEmoji]
+ * @returns {string}
+ */
+export function formatIrodoriInput(
+  input,
+  tagEmoji = IRODORI_DEFAULTS.tagEmoji
+) {
+  return input.replace(/\[[^\]\n]*\]/g, (tag) => tagEmoji[tag] ?? '');
+}
+
+/**
+ * Build the JSON body for `POST /v1/audio/speech` for either Drama-3 or Irodori-TTS.
+ *
+ * @param {string} voice
+ * @param {string} input
+ * @param {{ engine?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
+ * @param {number} [seed]
+ * @returns {Record<string, unknown>}
+ */
+export function speechRequestBody(voice, input, config, seed) {
+  const isIrodori = config?.engine === 'irodori';
+  const irodori = config?.irodori ?? IRODORI_DEFAULTS;
+  /** @type {Record<string, unknown>} */
+  const body = {
+    input: isIrodori ? formatIrodoriInput(input, irodori.tagEmoji) : input,
+    voice,
+    response_format: 'pcm',
+    ...(seed === undefined ? {} : { seed }),
+  };
+  if (isIrodori) {
+    if (irodori.instructions) body.instructions = irodori.instructions;
+    if (
+      typeof irodori.steps === 'number' &&
+      Number.isFinite(irodori.steps) &&
+      irodori.steps > 0
+    ) {
+      body.steps = irodori.steps;
+    }
+    if (
+      typeof irodori.speed === 'number' &&
+      Number.isFinite(irodori.speed) &&
+      irodori.speed > 0
+    ) {
+      body.speed = irodori.speed;
+    }
+  }
+  return body;
+}
+
+/**
  * One request to `speech serve`, buffered whole, aborted if the engine stalls
  * past `timeoutMs` so a hung request never leaves say.js and say.pid wedged.
  *
@@ -574,6 +628,7 @@ export function shouldUseSpoken(job, requests, config) {
  * @param {number} [seed]
  * @param {number} [timeoutMs]
  * @param {typeof fetch} [fetchImpl]
+ * @param {{ engine?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
  */
 export async function synthesize(
   port,
@@ -581,23 +636,20 @@ export async function synthesize(
   input,
   seed,
   timeoutMs = 45000,
-  fetchImpl = fetch
+  fetchImpl = fetch,
+  config
 ) {
   const res = await fetchImpl(`http://127.0.0.1:${port}/v1/audio/speech`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     signal: AbortSignal.timeout(timeoutMs),
-    body: JSON.stringify({
-      input,
-      voice,
-      response_format: 'pcm',
-      ...(seed === undefined ? {} : { seed }),
-    }),
+    body: JSON.stringify(speechRequestBody(voice, input, config, seed)),
   });
   if (!res.ok) throw new Error(`engine HTTP ${res.status}`);
+  const fallbackRate = config?.engine === 'irodori' ? 48000 : 44100;
   return {
     pcm: Buffer.from(await res.arrayBuffer()),
-    rate: Number(res.headers.get('x-sample-rate')) || 44100,
+    rate: Number(res.headers.get('x-sample-rate')) || fallbackRate,
   };
 }
 
@@ -707,7 +759,15 @@ async function main() {
     /** @type {string} */ input,
     /** @type {number | undefined} */ seed
   ) =>
-    synthesize(config.port, config.voice, input, seed, config.synthTimeoutMs);
+    synthesize(
+      config.port,
+      config.voice,
+      input,
+      seed,
+      config.synthTimeoutMs,
+      fetch,
+      config
+    );
   const transcribe = config.asr
     ? (/** @type {Buffer} */ pcm, /** @type {number} */ rate) =>
         transcribeTake(config.port, pcm, rate, config.asrTimeoutMs)

@@ -17,6 +17,7 @@ import {
 
 const config = {
   ...DEFAULTS,
+  engine: 'drama',
   speech: '/bin/speech',
   model: '/m/drama.gguf',
   voiceFile: '/plug/voices/echan.voice.gguf',
@@ -24,6 +25,13 @@ const config = {
     ...DEFAULTS.tagger,
     local: { ...DEFAULTS.tagger.local, model: '/m/qwen.gguf' },
   },
+};
+
+const irodoriConfig = {
+  ...config,
+  engine: 'irodori',
+  model: 'irodori-tts-mf',
+  voiceFile: '/plug/voices/echan-irodori.voice.gguf',
 };
 
 describe('engineArgs', () => {
@@ -59,6 +67,25 @@ describe('engineArgs', () => {
 
   test('should serve without a voice before voice.js make', () => {
     expect(engineArgs(config, false)[1]).not.toContain('--add-voice');
+  });
+
+  test('should pass --device when configured and keep catalog model names verbatim', () => {
+    expect(engineArgs({ ...irodoriConfig, device: 'cpu' }, true)).toEqual([
+      '/bin/speech',
+      [
+        'serve',
+        'irodori-tts-mf',
+        'qwen3-asr-0.6b',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '8199',
+        '--device',
+        'cpu',
+        '--add-voice',
+        'echan=/plug/voices/echan-irodori.voice.gguf',
+      ],
+    ]);
   });
 });
 
@@ -225,6 +252,16 @@ describe('statusLines', () => {
       /tagger: agent \(jev off: all speech rewritten by agent\)/
     );
   });
+
+  test('should display the resolved engine family and optional device', () => {
+    const lines = statusLines(
+      { ...irodoriConfig, device: 'Vulkan0' },
+      { up: true, key: null, voiceFile: true }
+    ).join('\n');
+    expect(lines).toContain(
+      'engine: up (port 8199, irodori-tts-mf, irodori, Vulkan0)'
+    );
+  });
 });
 
 describe('wavFile', () => {
@@ -254,6 +291,23 @@ describe('candidateRequests', () => {
     });
     expect(out[5].seed).toBe(6);
   });
+
+  test('should pass caption in instructions (and optional steps) for Irodori-TTS', () => {
+    const out = candidateRequests({
+      ...irodoriConfig,
+      irodori: { ...DEFAULTS.irodori, steps: 16 },
+    });
+    expect(out).toHaveLength(6);
+    expect(out[0]).toEqual({
+      input: irodoriConfig.make.line,
+      instructions: irodoriConfig.make.caption,
+      voice: 'none',
+      seed: 1,
+      response_format: 'pcm',
+      steps: 16,
+    });
+    expect(candidateRequests(irodoriConfig)[0]).not.toHaveProperty('steps');
+  });
 });
 
 describe('pickArgs', () => {
@@ -274,6 +328,18 @@ describe('pickArgs', () => {
   test('should refuse a pick outside 1 to 6', () => {
     expect(() => pickArgs(config, 7)).toThrow(/1 to 6/);
     expect(() => pickArgs(config, Number.NaN)).toThrow(/1 to 6/);
+  });
+
+  test('should omit --transcript when picking a take for Irodori-TTS', () => {
+    expect(pickArgs(irodoriConfig, 2)).toEqual([
+      '/bin/speech',
+      [
+        'voice',
+        'irodori-tts-mf',
+        path.join('/plug/voices', 'candidates', 'take-2.wav'),
+        '/plug/voices/echan-irodori.voice.gguf',
+      ],
+    ]);
   });
 });
 
@@ -375,6 +441,26 @@ describe('importArgs', () => {
         outPath: '/plug/voices/x.voice.gguf',
       })
     ).toThrow(/transcript/);
+  });
+
+  test('should build audio-only speech voice argv without --transcript for Irodori-TTS', () => {
+    expect(
+      importArgs(irodoriConfig, {
+        wavPath: '/tmp/sample.wav',
+        outPath: '/plug/voices/custom-irodori.voice.gguf',
+        lufs: -18,
+      })
+    ).toEqual([
+      '/bin/speech',
+      [
+        'voice',
+        'irodori-tts-mf',
+        '/tmp/sample.wav',
+        '--lufs',
+        '-18',
+        '/plug/voices/custom-irodori.voice.gguf',
+      ],
+    ]);
   });
 });
 

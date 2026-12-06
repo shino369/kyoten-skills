@@ -38,6 +38,7 @@ export function engineArgs(config, hasVoice) {
     '--port',
     String(config.port),
   ];
+  if (config.device) args.push('--device', config.device);
   if (hasVoice) args.push('--add-voice', `${config.voice}=${config.voiceFile}`);
   return [config.speech, args];
 }
@@ -142,8 +143,14 @@ export function statusLines(config, facts) {
       tagger = `${tagger} (jev off: all speech rewritten by ${config.spoken.writer})`;
     }
   }
+  const engineMeta = [
+    `port ${config.port}`,
+    path.basename(config.model),
+    config.engine,
+    ...(config.device ? [config.device] : []),
+  ].join(', ');
   return [
-    `engine: ${facts.up ? 'up' : 'down'} (port ${config.port}, ${path.basename(config.model)})`,
+    `engine: ${facts.up ? 'up' : 'down'} (${engineMeta})`,
     `voice file: ${facts.voiceFile ? `${config.voice} (${config.voiceFile})` : 'missing (run voice.js make or voice.js import)'}`,
     `tagger: ${tagger}`,
   ];
@@ -182,6 +189,22 @@ export function wavFile(pcm, rate) {
  * @param {VoiceConfig} config
  */
 export function candidateRequests(config) {
+  if (config.engine === 'irodori') {
+    const steps =
+      typeof config.irodori?.steps === 'number' &&
+      Number.isFinite(config.irodori.steps) &&
+      config.irodori.steps > 0
+        ? { steps: config.irodori.steps }
+        : {};
+    return Array.from({ length: CANDIDATES }, (_, i) => ({
+      input: config.make.line,
+      instructions: config.make.caption,
+      voice: 'none',
+      seed: i + 1,
+      response_format: 'pcm',
+      ...steps,
+    }));
+  }
   return Array.from({ length: CANDIDATES }, (_, i) => ({
     input: `[${config.make.caption}]${config.make.line}`,
     voice: 'none',
@@ -206,12 +229,16 @@ export function pickArgs(config, pick) {
   if (!Number.isInteger(pick) || pick < 1 || pick > CANDIDATES) {
     throw new Error(`pick a take from 1 to ${CANDIDATES}`);
   }
+  const wav = path.join(candidatesDir(config), `take-${pick}.wav`);
+  if (config.engine === 'irodori') {
+    return [config.speech, ['voice', config.model, wav, config.voiceFile]];
+  }
   return [
     config.speech,
     [
       'voice',
       config.model,
-      path.join(candidatesDir(config), `take-${pick}.wav`),
+      wav,
       '--transcript',
       config.make.line,
       config.voiceFile,
@@ -309,24 +336,28 @@ export function parseImportArgs(argv) {
 }
 
 /**
- * `speech voice` argv to build a Drama-3-Japanese `.voice.gguf` from a user's
- * own reference recording.
+ * `speech voice` argv to build a `.voice.gguf` from a user's own reference
+ * recording. Drama-3-Japanese requires `--transcript`; Irodori-TTS encodes the
+ * WAVE file alone and rejects `--transcript`.
  *
  * @param {VoiceConfig} config
- * @param {{ wavPath: string, transcript: string, outPath: string, lufs?: number, keepLoudness?: boolean }} options
+ * @param {{ wavPath: string, transcript?: string, outPath: string, lufs?: number, keepLoudness?: boolean }} options
  * @returns {[string, string[]]}
  */
 export function importArgs(
   config,
-  { wavPath, transcript, outPath, lufs, keepLoudness = false }
+  { wavPath, transcript = '', outPath, lufs, keepLoudness = false }
 ) {
-  const clean = transcript.trim();
-  if (!clean) {
-    throw new Error(
-      'Drama-3-Japanese requires a non-empty transcript for the reference recording'
-    );
+  const args = ['voice', config.model, wavPath];
+  if (config.engine !== 'irodori') {
+    const clean = transcript.trim();
+    if (!clean) {
+      throw new Error(
+        'Drama-3-Japanese requires a non-empty transcript for the reference recording'
+      );
+    }
+    args.push('--transcript', clean);
   }
-  const args = ['voice', config.model, wavPath, '--transcript', clean];
   if (keepLoudness) args.push('--keep-loudness');
   else if (lufs !== undefined) args.push('--lufs', String(lufs));
   args.push(outPath);
@@ -433,12 +464,13 @@ async function transcribeWavFile(port, wavPath) {
 }
 
 /**
- * Ensure an audio file is 16-bit mono 44.1 kHz WAV (converting via ffmpeg if needed).
+ * Ensure an audio file is 16-bit mono WAV at `sampleRate` Hz (converting via ffmpeg if needed).
  *
  * @param {string} inputPath
+ * @param {number} [sampleRate]
  * @returns {{ wavPath: string, cleanup: () => void }}
  */
-function ensureWav(inputPath) {
+function ensureWav(inputPath, sampleRate = 44100) {
   if (path.extname(inputPath).toLowerCase() === '.wav') {
     return { wavPath: inputPath, cleanup: () => {} };
   }
@@ -455,7 +487,7 @@ function ensureWav(inputPath) {
       '-ac',
       '1',
       '-ar',
-      '44100',
+      String(sampleRate),
       '-c:a',
       'pcm_s16le',
       wavPath,
@@ -465,7 +497,7 @@ function ensureWav(inputPath) {
   if (res.error || res.status !== 0) {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     throw new Error(
-      `failed to convert ${inputPath} to WAV with ffmpeg.\nFix: install ffmpeg (or pass a 16-bit mono 44.1 kHz .wav directly)`
+      `failed to convert ${inputPath} to WAV with ffmpeg.\nFix: install ffmpeg (or pass a 16-bit mono ${sampleRate} Hz .wav directly)`
     );
   }
   return {
@@ -557,28 +589,36 @@ async function main() {
     const outPath = path.resolve(
       parsed.out ?? path.join(voicesDir, `${parsed.name}.voice.gguf`)
     );
-    const { wavPath, cleanup } = ensureWav(audioPath);
+    const { wavPath, cleanup } = ensureWav(
+      audioPath,
+      config.engine === 'irodori' ? 48000 : 44100
+    );
     try {
-      let transcript =
-        parsed.transcript ??
-        (parsed.transcriptFile
-          ? fs.readFileSync(path.resolve(parsed.transcriptFile), 'utf8').trim()
-          : '');
-      if (!transcript) {
-        if (!(await engineUp(config.port))) {
-          console.error(
-            'no --transcript given and engine is down.\nFix: pass --transcript "<exact Japanese words>" (or --transcript-file <file>), or run voice.js on to auto-transcribe with Qwen3-ASR'
-          );
-          return 1;
-        }
-        transcript = (await transcribeWavFile(config.port, wavPath)) ?? '';
+      let transcript = '';
+      if (config.engine !== 'irodori') {
+        transcript =
+          parsed.transcript ??
+          (parsed.transcriptFile
+            ? fs
+                .readFileSync(path.resolve(parsed.transcriptFile), 'utf8')
+                .trim()
+            : '');
         if (!transcript) {
-          console.error(
-            'auto-transcription returned no text.\nFix: pass --transcript "<exact Japanese words>" manually'
-          );
-          return 1;
+          if (!(await engineUp(config.port))) {
+            console.error(
+              'no --transcript given and engine is down.\nFix: pass --transcript "<exact Japanese words>" (or --transcript-file <file>), or run voice.js on to auto-transcribe with Qwen3-ASR'
+            );
+            return 1;
+          }
+          transcript = (await transcribeWavFile(config.port, wavPath)) ?? '';
+          if (!transcript) {
+            console.error(
+              'auto-transcription returned no text.\nFix: pass --transcript "<exact Japanese words>" manually'
+            );
+            return 1;
+          }
+          console.log(`auto-transcribed: ${transcript}`);
         }
-        console.log(`auto-transcribed: ${transcript}`);
       }
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       const [cmd, args] = importArgs(config, {
@@ -642,7 +682,8 @@ async function main() {
         }
       );
       if (!res.ok) throw new Error(`engine HTTP ${res.status}`);
-      const rate = Number(res.headers.get('x-sample-rate')) || 44100;
+      const fallbackRate = config.engine === 'irodori' ? 48000 : 44100;
+      const rate = Number(res.headers.get('x-sample-rate')) || fallbackRate;
       const pcm = Buffer.from(await res.arrayBuffer());
       const file = path.join(dir, `take-${body.seed}.wav`);
       fs.writeFileSync(file, wavFile(pcm, rate));
