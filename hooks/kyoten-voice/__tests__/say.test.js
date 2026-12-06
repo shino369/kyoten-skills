@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
-import { loadConfig } from '../config.js';
+import { detectEngine, loadConfig, resolveModelPreset } from '../config.js';
 import {
   claimGeneration,
   isCurrentGeneration,
@@ -9,6 +9,7 @@ import {
   windowsCommandLines,
 } from '../proc.js';
 import {
+  formatIrodoriInput,
   heardAll,
   heardCoverage,
   lazyPlayer,
@@ -19,6 +20,7 @@ import {
   shouldUseSpoken,
   speakAll,
   speakParts,
+  speechRequestBody,
   synthesize,
 } from '../say.js';
 
@@ -137,6 +139,69 @@ describe('loadConfig', () => {
       '/home/me'
     );
     expect(explicit.style?.tagger).toBe('rules');
+  });
+
+  test('should detect Irodori-TTS models, preserve catalog names, and switch default voiceFile', () => {
+    const cfg = loadConfig(
+      '/plug',
+      vi.fn(() =>
+        JSON.stringify({
+          model: 'irodori-tts-mf',
+          irodori: { steps: 16, tagEmoji: { '[甘えるように]': '' } },
+        })
+      ),
+      '/home/me'
+    );
+    expect(cfg.engine).toBe('irodori');
+    expect(cfg.model).toBe('irodori-tts-mf');
+    expect(cfg.voiceFile).toBe(
+      path.join('/plug', 'voices/echan-irodori.voice.gguf')
+    );
+    expect(cfg.irodori.steps).toBe(16);
+    expect(cfg.irodori.tagEmoji['[甘えるように]']).toBe('');
+    expect(cfg.irodori.tagEmoji['[囁き]']).toBe('👂');
+
+    const localIrodori = loadConfig(
+      '/plug',
+      vi.fn(() =>
+        JSON.stringify({
+          model: '~/Models/Irodori-TTS-859M-v4.1-F16.gguf',
+          voiceFile: 'voices/custom.voice.gguf',
+        })
+      ),
+      '/home/me'
+    );
+    expect(localIrodori.engine).toBe('irodori');
+    expect(localIrodori.model).toBe(
+      path.join('/home/me', 'Models/Irodori-TTS-859M-v4.1-F16.gguf')
+    );
+    expect(localIrodori.voiceFile).toBe(
+      path.join('/plug', 'voices/custom.voice.gguf')
+    );
+
+    expect(detectEngine('custom.gguf', 'irodori')).toBe('irodori');
+    expect(detectEngine('irodori-tts-mf', 'drama')).toBe('drama');
+    expect(detectEngine('drama-3')).toBe('drama');
+
+    expect(resolveModelPreset('irodori-tts-40')).toEqual({
+      preset: 'irodori-tts-40',
+      model: 'irodori-tts',
+      engine: 'irodori',
+      steps: 40,
+    });
+    expect(resolveModelPreset('drama-3-ja').engine).toBe('drama');
+
+    const presetCfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ model: 'irodori-tts-16' })),
+      '/home/me'
+    );
+    expect(presetCfg.model).toBe('irodori-tts');
+    expect(presetCfg.engine).toBe('irodori');
+    expect(presetCfg.irodori.steps).toBe(16);
+    expect(presetCfg.voiceFile).toBe(
+      path.join('/plug', 'voices/echan-irodori.voice.gguf')
+    );
   });
 });
 
@@ -1043,6 +1108,63 @@ describe('synthesize', () => {
         /** @type {any} */ (fetchHang)
       )
     ).rejects.toThrow();
+  });
+
+  test('should map Drama tags to Irodori emoji, strip unknown tags, and include Irodori options', async () => {
+    expect(formatIrodoriInput('[優しく]えらいね。[謎タグ]すごいよ。')).toBe(
+      '🫶えらいね。すごいよ。'
+    );
+
+    const irodoriCfg = loadConfig(
+      '/plug',
+      vi.fn(() =>
+        JSON.stringify({
+          model: 'irodori-tts',
+          irodori: {
+            instructions: '甘くてかわいい声。',
+            steps: 16,
+            speed: 1.05,
+          },
+        })
+      ),
+      '/home/me'
+    );
+    expect(
+      speechRequestBody('echan', '[囁き]ないしょだよ。', irodoriCfg, 7)
+    ).toEqual({
+      input: '👂ないしょだよ。',
+      voice: 'echan',
+      response_format: 'pcm',
+      seed: 7,
+      instructions: '甘くてかわいい声。',
+      steps: 16,
+      speed: 1.05,
+    });
+
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      arrayBuffer: async () => new Uint8Array([1, 2]).buffer,
+    }));
+    const take = await synthesize(
+      8199,
+      'echan',
+      '[からかうように]ほらほら。',
+      undefined,
+      5000,
+      /** @type {any} */ (fetchImpl),
+      irodoriCfg
+    );
+    expect(take.rate).toBe(48000);
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({
+      input: '😏ほらほら。',
+      voice: 'echan',
+      response_format: 'pcm',
+      instructions: '甘くてかわいい声。',
+      steps: 16,
+      speed: 1.05,
+    });
   });
 });
 

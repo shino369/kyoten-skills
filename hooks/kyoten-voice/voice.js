@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * voice.js on | off | status | stop | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]
+ * voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]
  *
- * The engine (speech serve, about 21–24 GB) runs only when the user turns it on;
+ * The engine (speech serve) runs only when the user turns it on;
  * the Stop hook never starts it. With style.tagger "local", `on` also starts
  * llama-server for the tagger.
  */
@@ -12,7 +12,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from './config.js';
+import {
+  DEFAULTS,
+  IRODORI_DEFAULT_VOICE_FILE,
+  MODEL_PRESETS,
+  detectEngine,
+  loadConfig,
+  resolveModelPreset,
+} from './config.js';
 import { claimGeneration, stopRecorded } from './proc.js';
 import { toSpeech } from './speech.js';
 import { readJevKey, resolveTagger } from './tag.js';
@@ -38,6 +45,7 @@ export function engineArgs(config, hasVoice) {
     '--port',
     String(config.port),
   ];
+  if (config.device) args.push('--device', config.device);
   if (hasVoice) args.push('--add-voice', `${config.voice}=${config.voiceFile}`);
   return [config.speech, args];
 }
@@ -105,6 +113,72 @@ export async function startEngine(config, deps) {
 }
 
 /**
+ * Start the local tagger (`llama-server`) detached unless it already answers on
+ * `config.tagger.local.url`, so reloads never spawn a duplicate or clobber `tagger.pid`.
+ *
+ * @param {VoiceConfig} config
+ * @param {{
+ *   up: () => Promise<boolean>,
+ *   spawn: (cmd: string, args: string[], options: object) => { pid?: number, unref: () => void },
+ *   writePid: (name: string, pid: number) => void,
+ * }} deps
+ * @returns {Promise<string>}
+ */
+export async function startLocalTagger(config, deps) {
+  if (await deps.up()) {
+    return `local tagger already up on ${config.tagger.local.url}`;
+  }
+  const [cmd, args] = localArgs(config);
+  const child = deps.spawn(cmd, args, {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  if (child.pid) deps.writePid('tagger.pid', child.pid);
+  child.unref();
+  return `local tagger starting: ${cmd} on ${config.tagger.local.url}`;
+}
+
+/**
+ * Stop playback (advancing generation so any waiting say.js exits) and the
+ * speech engine (`server.pid`), leaving any local tagger (`llama-server`) alone.
+ *
+ * @param {string} stateDir
+ * @param {{ stop?: typeof stopRecorded, claim?: typeof claimGeneration }} [deps]
+ */
+export function stopSpeechEngine(stateDir, deps = {}) {
+  const stop = deps.stop ?? stopRecorded;
+  if (deps.claim) deps.claim(stateDir);
+  else if (!deps.stop) claimGeneration(stateDir);
+  stop(path.join(stateDir, 'say.pid'), { say: ['say.js'], player: ['ffplay'] });
+  stop(path.join(stateDir, 'server.pid'), { say: ['speech'] });
+}
+
+/**
+ * Stop the running speech server, wait until it stops answering on `config.port`
+ * so the port and VRAM are released, then start the newly configured model.
+ *
+ * @param {VoiceConfig} config
+ * @param {string} stateDir
+ * @param {Parameters<typeof startEngine>[1] & {
+ *   stop?: typeof stopRecorded,
+ *   claim?: typeof claimGeneration,
+ *   stopDeadlineMs?: number,
+ * }} deps
+ * @returns {Promise<string>}
+ */
+export async function reloadEngine(config, stateDir, deps) {
+  stopSpeechEngine(stateDir, { stop: deps.stop, claim: deps.claim });
+  const pollMs = deps.pollMs ?? 200;
+  const stopDeadline = Date.now() + (deps.stopDeadlineMs ?? 15_000);
+  while (Date.now() < stopDeadline) {
+    if (!(await deps.up())) return startEngine(config, deps);
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  return `previous engine did not stop on port ${config.port}; run voice.js off and retry`;
+}
+
+/**
  * Stop playback (advancing generation so any waiting say.js exits), then the
  * engine and the local tagger when they are still ours.
  *
@@ -113,10 +187,7 @@ export async function startEngine(config, deps) {
  */
 export function stopEngine(stateDir, deps = {}) {
   const stop = deps.stop ?? stopRecorded;
-  if (deps.claim) deps.claim(stateDir);
-  else if (!deps.stop) claimGeneration(stateDir);
-  stop(path.join(stateDir, 'say.pid'), { say: ['say.js'], player: ['ffplay'] });
-  stop(path.join(stateDir, 'server.pid'), { say: ['speech'] });
+  stopSpeechEngine(stateDir, deps);
   stop(path.join(stateDir, 'tagger.pid'), { say: ['llama-server'] });
 }
 
@@ -142,8 +213,19 @@ export function statusLines(config, facts) {
       tagger = `${tagger} (jev off: all speech rewritten by ${config.spoken.writer})`;
     }
   }
+  const engineMeta = [
+    `port ${config.port}`,
+    path.basename(config.model),
+    config.engine,
+    ...(config.engine === 'irodori' &&
+    typeof config.irodori?.steps === 'number' &&
+    config.irodori.steps > 0
+      ? [`steps=${config.irodori.steps}`]
+      : []),
+    ...(config.device ? [config.device] : []),
+  ].join(', ');
   return [
-    `engine: ${facts.up ? 'up' : 'down'} (port ${config.port}, ${path.basename(config.model)})`,
+    `engine: ${facts.up ? 'up' : 'down'} (${engineMeta})`,
     `voice file: ${facts.voiceFile ? `${config.voice} (${config.voiceFile})` : 'missing (run voice.js make or voice.js import)'}`,
     `tagger: ${tagger}`,
   ];
@@ -182,6 +264,22 @@ export function wavFile(pcm, rate) {
  * @param {VoiceConfig} config
  */
 export function candidateRequests(config) {
+  if (config.engine === 'irodori') {
+    const steps =
+      typeof config.irodori?.steps === 'number' &&
+      Number.isFinite(config.irodori.steps) &&
+      config.irodori.steps > 0
+        ? { steps: config.irodori.steps }
+        : {};
+    return Array.from({ length: CANDIDATES }, (_, i) => ({
+      input: config.make.line,
+      instructions: config.make.caption,
+      voice: 'none',
+      seed: i + 1,
+      response_format: 'pcm',
+      ...steps,
+    }));
+  }
   return Array.from({ length: CANDIDATES }, (_, i) => ({
     input: `[${config.make.caption}]${config.make.line}`,
     voice: 'none',
@@ -206,12 +304,16 @@ export function pickArgs(config, pick) {
   if (!Number.isInteger(pick) || pick < 1 || pick > CANDIDATES) {
     throw new Error(`pick a take from 1 to ${CANDIDATES}`);
   }
+  const wav = path.join(candidatesDir(config), `take-${pick}.wav`);
+  if (config.engine === 'irodori') {
+    return [config.speech, ['voice', config.model, wav, config.voiceFile]];
+  }
   return [
     config.speech,
     [
       'voice',
       config.model,
-      path.join(candidatesDir(config), `take-${pick}.wav`),
+      wav,
       '--transcript',
       config.make.line,
       config.voiceFile,
@@ -309,24 +411,28 @@ export function parseImportArgs(argv) {
 }
 
 /**
- * `speech voice` argv to build a Drama-3-Japanese `.voice.gguf` from a user's
- * own reference recording.
+ * `speech voice` argv to build a `.voice.gguf` from a user's own reference
+ * recording. Drama-3-Japanese requires `--transcript`; Irodori-TTS encodes the
+ * WAVE file alone and rejects `--transcript`.
  *
  * @param {VoiceConfig} config
- * @param {{ wavPath: string, transcript: string, outPath: string, lufs?: number, keepLoudness?: boolean }} options
+ * @param {{ wavPath: string, transcript?: string, outPath: string, lufs?: number, keepLoudness?: boolean }} options
  * @returns {[string, string[]]}
  */
 export function importArgs(
   config,
-  { wavPath, transcript, outPath, lufs, keepLoudness = false }
+  { wavPath, transcript = '', outPath, lufs, keepLoudness = false }
 ) {
-  const clean = transcript.trim();
-  if (!clean) {
-    throw new Error(
-      'Drama-3-Japanese requires a non-empty transcript for the reference recording'
-    );
+  const args = ['voice', config.model, wavPath];
+  if (config.engine !== 'irodori') {
+    const clean = transcript.trim();
+    if (!clean) {
+      throw new Error(
+        'Drama-3-Japanese requires a non-empty transcript for the reference recording'
+      );
+    }
+    args.push('--transcript', clean);
   }
-  const args = ['voice', config.model, wavPath, '--transcript', clean];
   if (keepLoudness) args.push('--keep-loudness');
   else if (lufs !== undefined) args.push('--lufs', String(lufs));
   args.push(outPath);
@@ -364,6 +470,231 @@ export function applyVoiceConfig(dir, update, deps = {}) {
   return { voice: update.voice, voiceFile: storedFile };
 }
 
+/**
+ * Parse model/device/steps flags shared by `voice.js on`, `voice.js model`, and
+ * top-level `voice.js --model <name>`.
+ *
+ * @param {string[]} argv
+ * @param {{ allowPositionalModel?: boolean }} [options]
+ * @returns {{ model?: string, device?: string, steps?: number | null }}
+ */
+export function parseModelOptions(argv, options = {}) {
+  /** @type {string | undefined} */
+  let model;
+  /** @type {string | undefined} */
+  let device;
+  /** @type {number | null | undefined} */
+  let steps;
+
+  /**
+   * @param {number} idx
+   * @param {string} flag
+   * @param {string} message
+   */
+  const takeValue = (idx, flag, message) => {
+    const val = argv[idx + 1];
+    if (val === undefined || !val.trim() || val.startsWith('-')) {
+      throw new Error(message ?? `${flag} requires a value`);
+    }
+    return val;
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--model') {
+      model = takeValue(
+        i,
+        '--model',
+        '--model requires a preset name, catalog name, or .gguf path'
+      );
+      i += 1;
+    } else if (arg.startsWith('--model=')) {
+      model = arg.slice('--model='.length);
+    } else if (arg === '--device') {
+      device = takeValue(i, '--device', '--device requires a device name');
+      i += 1;
+    } else if (arg.startsWith('--device=')) {
+      device = arg.slice('--device='.length);
+      if (!device.trim()) throw new Error('--device requires a device name');
+    } else if (arg === '--steps') {
+      steps = parseStepsValue(
+        takeValue(
+          i,
+          '--steps',
+          '--steps requires a positive integer or "default"'
+        )
+      );
+      i += 1;
+    } else if (arg.startsWith('--steps=')) {
+      steps = parseStepsValue(arg.slice('--steps='.length));
+    } else if (arg.startsWith('-')) {
+      throw new Error(
+        `unknown option: ${arg} (expected --model <name>, --device <name>, or --steps <N|default>)`
+      );
+    } else if (options.allowPositionalModel && model === undefined) {
+      model = arg;
+    } else {
+      throw new Error(`unexpected argument: ${arg}`);
+    }
+  }
+  if (model !== undefined && !model.trim()) {
+    throw new Error(
+      '--model requires a preset name, catalog name, or .gguf path'
+    );
+  }
+  return { model, device, steps };
+}
+
+/**
+ * @param {string} raw
+ * @returns {number | null}
+ */
+function parseStepsValue(raw) {
+  if (raw === 'default' || raw === 'auto' || raw === 'null') return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error('--steps must be a positive integer or "default"');
+  }
+  return n;
+}
+
+const DEFAULT_VOICE_FILES = new Set([
+  DEFAULTS.voiceFile,
+  IRODORI_DEFAULT_VOICE_FILE,
+]);
+
+/**
+ * Merge a model preset (and optional `--device` / `--steps`) into `<dir>/config.json`
+ * without losing unrelated user settings. Built-in default `voiceFile` values are
+ * cleared when switching engines so `loadConfig` picks the matching codec default.
+ *
+ * @param {string} dir
+ * @param {{ model?: string, device?: string, steps?: number | null }} update
+ * @param {{ fs?: Pick<typeof fs, 'readFileSync' | 'writeFileSync'> }} [deps]
+ * @returns {{
+ *   preset: string | null,
+ *   model: string,
+ *   engine: 'drama' | 'irodori',
+ *   steps: number | null,
+ *   device: string | null,
+ *   customVoiceFile: string | null,
+ * }}
+ */
+export function applyModelConfig(dir, update, deps = {}) {
+  const files = deps.fs ?? fs;
+  const configPath = path.join(dir, 'config.json');
+  /** @type {Record<string, any>} */
+  let current = {};
+  try {
+    current = JSON.parse(String(files.readFileSync(configPath, 'utf8')));
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') {
+      throw error;
+    }
+  }
+
+  const next = { ...current };
+  const resolved = resolveModelPreset(
+    update.model ??
+      (typeof current.model === 'string' ? current.model : DEFAULTS.model)
+  );
+  const effectiveEngine =
+    update.model !== undefined
+      ? resolved.engine
+      : detectEngine(
+          resolved.model,
+          typeof current.engine === 'string' ? current.engine : undefined
+        );
+  let customVoiceFile = null;
+
+  if (update.model !== undefined) {
+    next.model = resolved.model;
+    delete next.engine;
+    const existingVoiceFile =
+      typeof next.voiceFile === 'string'
+        ? next.voiceFile.replaceAll('\\', '/')
+        : null;
+    if (existingVoiceFile && DEFAULT_VOICE_FILES.has(existingVoiceFile)) {
+      delete next.voiceFile;
+    } else if (existingVoiceFile) {
+      customVoiceFile = existingVoiceFile;
+    }
+  } else if (
+    update.steps === null &&
+    resolved.preset &&
+    resolved.steps !== null
+  ) {
+    // Expand saved preset names (e.g. "irodori-tts-16") so loadConfig does not
+    // re-apply the preset's steps after `--steps default`.
+    next.model = resolved.model;
+  }
+
+  const nextSteps =
+    update.steps !== undefined
+      ? update.steps
+      : update.model !== undefined
+        ? resolved.steps
+        : (next.irodori?.steps ?? resolved.steps ?? null);
+
+  if (update.steps !== undefined || update.model !== undefined) {
+    const nextIrodori =
+      next.irodori && typeof next.irodori === 'object'
+        ? { ...next.irodori }
+        : {};
+    if (effectiveEngine === 'irodori' && nextSteps !== null) {
+      nextIrodori.steps = nextSteps;
+    } else {
+      delete nextIrodori.steps;
+    }
+    if (Object.keys(nextIrodori).length > 0) next.irodori = nextIrodori;
+    else delete next.irodori;
+  }
+
+  if (update.device !== undefined) {
+    const dev = update.device.trim();
+    if (!dev || dev === 'auto' || dev === 'default') delete next.device;
+    else next.device = dev;
+  }
+
+  files.writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`);
+  return {
+    preset: resolved.preset,
+    model: resolved.model,
+    engine: effectiveEngine,
+    steps: effectiveEngine === 'irodori' ? nextSteps : null,
+    device: typeof next.device === 'string' ? next.device : null,
+    customVoiceFile,
+  };
+}
+
+/**
+ * Format the preset table for `voice.js model`.
+ *
+ * @param {VoiceConfig} config
+ * @returns {string[]}
+ */
+export function modelPresetLines(config) {
+  const active = [
+    path.basename(config.model),
+    config.engine,
+    ...(config.engine === 'irodori' &&
+    typeof config.irodori?.steps === 'number' &&
+    config.irodori.steps > 0
+      ? [`steps=${config.irodori.steps}`]
+      : []),
+    ...(config.device ? [`device=${config.device}`] : []),
+  ].join(', ');
+  const rows = Object.entries(MODEL_PRESETS)
+    .filter(([key]) => key !== 'drama')
+    .map(([key, info]) => `  ${key.padEnd(18)} ${info.summary}`);
+  return [
+    `active: ${active}`,
+    'presets (pass to `voice.js model <name>` or `voice.js on --model <name>`):',
+    ...rows,
+    '  <catalog|path>     Any `speech models` name (e.g. irodori-tts-mf:q8_0) or .gguf path',
+  ];
+}
+
 /* c8 ignore start -- CLI entry point: real processes, network, and audio; exercised by hand (plan steps 5 and 7) */
 /** @param {number} port */
 export async function engineUp(port) {
@@ -371,6 +702,17 @@ export async function engineUp(port) {
     const res = await fetch(`http://127.0.0.1:${port}/v1/models`, {
       signal: AbortSignal.timeout(300),
     });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** @param {string} baseUrl */
+async function localTaggerUp(baseUrl) {
+  try {
+    const url = new URL('/v1/models', baseUrl);
+    const res = await fetch(url, { signal: AbortSignal.timeout(300) });
     return res.ok;
   } catch {
     return false;
@@ -433,12 +775,13 @@ async function transcribeWavFile(port, wavPath) {
 }
 
 /**
- * Ensure an audio file is 16-bit mono 44.1 kHz WAV (converting via ffmpeg if needed).
+ * Ensure an audio file is 16-bit mono WAV at `sampleRate` Hz (converting via ffmpeg if needed).
  *
  * @param {string} inputPath
+ * @param {number} [sampleRate]
  * @returns {{ wavPath: string, cleanup: () => void }}
  */
-function ensureWav(inputPath) {
+function ensureWav(inputPath, sampleRate = 44100) {
   if (path.extname(inputPath).toLowerCase() === '.wav') {
     return { wavPath: inputPath, cleanup: () => {} };
   }
@@ -455,7 +798,7 @@ function ensureWav(inputPath) {
       '-ac',
       '1',
       '-ar',
-      '44100',
+      String(sampleRate),
       '-c:a',
       'pcm_s16le',
       wavPath,
@@ -465,7 +808,7 @@ function ensureWav(inputPath) {
   if (res.error || res.status !== 0) {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     throw new Error(
-      `failed to convert ${inputPath} to WAV with ffmpeg.\nFix: install ffmpeg (or pass a 16-bit mono 44.1 kHz .wav directly)`
+      `failed to convert ${inputPath} to WAV with ffmpeg.\nFix: install ffmpeg (or pass a 16-bit mono ${sampleRate} Hz .wav directly)`
     );
   }
   return {
@@ -475,28 +818,120 @@ function ensureWav(inputPath) {
 }
 
 async function main() {
-  const [command, ...rest] = process.argv.slice(2);
-  const config = loadConfig(DIR);
-  if (command === 'on') {
-    console.log(
-      await startEngine(config, {
-        up: () => engineUp(config.port),
-        spawn: (cmd, args, options) => spawnChild(cmd, args, options),
-        writePid,
-        exists: (f) => fs.existsSync(f),
-      })
-    );
-    if (config.style?.tagger === 'local') {
-      const [cmd, args] = localArgs(config);
-      const child = spawnChild(cmd, args, {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      if (child.pid) writePid('tagger.pid', child.pid);
-      child.unref();
+  const argv = process.argv.slice(2);
+  let [command, ...rest] = argv;
+  if (command && (command === '--model' || command.startsWith('--model='))) {
+    command = 'model';
+    rest = argv;
+  }
+  let config = loadConfig(DIR);
+  if (command === 'model') {
+    const opts = parseModelOptions(rest, { allowPositionalModel: true });
+    if (
+      opts.model === undefined &&
+      opts.device === undefined &&
+      opts.steps === undefined
+    ) {
+      console.log(modelPresetLines(config).join('\n'));
+      return 0;
+    }
+    const prev = config;
+    const applied = applyModelConfig(DIR, opts);
+    config = loadConfig(DIR);
+    const meta = [
+      applied.preset ? `${applied.preset} (${applied.model})` : applied.model,
+      applied.engine,
+      ...(applied.steps ? [`steps=${applied.steps}`] : []),
+      ...(applied.device ? [`device=${applied.device}`] : []),
+    ].join(', ');
+    console.log(`config.json updated: ${meta}`);
+    if (applied.customVoiceFile) {
       console.log(
-        `local tagger starting: ${cmd} on ${config.tagger.local.url}`
+        `note: keeping custom voiceFile "${applied.customVoiceFile}" — ensure its codec matches ${applied.engine} (or run voice.js import)`
+      );
+    }
+    const needsReload =
+      prev.model !== config.model ||
+      prev.engine !== config.engine ||
+      prev.device !== config.device ||
+      prev.voiceFile !== config.voiceFile;
+    if (await engineUp(config.port)) {
+      if (needsReload) {
+        console.log(
+          await reloadEngine(config, STATE_DIR, {
+            up: () => engineUp(config.port),
+            spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+            writePid,
+            exists: (f) => fs.existsSync(f),
+          })
+        );
+      } else {
+        console.log(
+          `engine already running with ${path.basename(config.model)}`
+        );
+      }
+    } else {
+      console.log('engine is down: run voice.js on to start it');
+    }
+    return 0;
+  }
+  if (command === 'on') {
+    const opts = parseModelOptions(rest);
+    let reloaded = false;
+    if (
+      opts.model !== undefined ||
+      opts.device !== undefined ||
+      opts.steps !== undefined
+    ) {
+      const prev = config;
+      const applied = applyModelConfig(DIR, opts);
+      config = loadConfig(DIR);
+      const meta = [
+        applied.preset ? `${applied.preset} (${applied.model})` : applied.model,
+        applied.engine,
+        ...(applied.steps ? [`steps=${applied.steps}`] : []),
+        ...(applied.device ? [`device=${applied.device}`] : []),
+      ].join(', ');
+      console.log(`model: ${meta}`);
+      if (applied.customVoiceFile) {
+        console.log(
+          `note: keeping custom voiceFile "${applied.customVoiceFile}" — ensure its codec matches ${applied.engine} (or run voice.js import)`
+        );
+      }
+      const needsRestart =
+        prev.model !== config.model ||
+        prev.engine !== config.engine ||
+        prev.device !== config.device ||
+        prev.voiceFile !== config.voiceFile;
+      if (needsRestart && (await engineUp(config.port))) {
+        console.log(
+          await reloadEngine(config, STATE_DIR, {
+            up: () => engineUp(config.port),
+            spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+            writePid,
+            exists: (f) => fs.existsSync(f),
+          })
+        );
+        reloaded = true;
+      }
+    }
+    if (!reloaded) {
+      console.log(
+        await startEngine(config, {
+          up: () => engineUp(config.port),
+          spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+          writePid,
+          exists: (f) => fs.existsSync(f),
+        })
+      );
+    }
+    if (config.style?.tagger === 'local') {
+      console.log(
+        await startLocalTagger(config, {
+          up: () => localTaggerUp(config.tagger.local.url),
+          spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+          writePid,
+        })
       );
     }
     return 0;
@@ -557,28 +992,36 @@ async function main() {
     const outPath = path.resolve(
       parsed.out ?? path.join(voicesDir, `${parsed.name}.voice.gguf`)
     );
-    const { wavPath, cleanup } = ensureWav(audioPath);
+    const { wavPath, cleanup } = ensureWav(
+      audioPath,
+      config.engine === 'irodori' ? 48000 : 44100
+    );
     try {
-      let transcript =
-        parsed.transcript ??
-        (parsed.transcriptFile
-          ? fs.readFileSync(path.resolve(parsed.transcriptFile), 'utf8').trim()
-          : '');
-      if (!transcript) {
-        if (!(await engineUp(config.port))) {
-          console.error(
-            'no --transcript given and engine is down.\nFix: pass --transcript "<exact Japanese words>" (or --transcript-file <file>), or run voice.js on to auto-transcribe with Qwen3-ASR'
-          );
-          return 1;
-        }
-        transcript = (await transcribeWavFile(config.port, wavPath)) ?? '';
+      let transcript = '';
+      if (config.engine !== 'irodori') {
+        transcript =
+          parsed.transcript ??
+          (parsed.transcriptFile
+            ? fs
+                .readFileSync(path.resolve(parsed.transcriptFile), 'utf8')
+                .trim()
+            : '');
         if (!transcript) {
-          console.error(
-            'auto-transcription returned no text.\nFix: pass --transcript "<exact Japanese words>" manually'
-          );
-          return 1;
+          if (!(await engineUp(config.port))) {
+            console.error(
+              'no --transcript given and engine is down.\nFix: pass --transcript "<exact Japanese words>" (or --transcript-file <file>), or run voice.js on to auto-transcribe with Qwen3-ASR'
+            );
+            return 1;
+          }
+          transcript = (await transcribeWavFile(config.port, wavPath)) ?? '';
+          if (!transcript) {
+            console.error(
+              'auto-transcription returned no text.\nFix: pass --transcript "<exact Japanese words>" manually'
+            );
+            return 1;
+          }
+          console.log(`auto-transcribed: ${transcript}`);
         }
-        console.log(`auto-transcribed: ${transcript}`);
       }
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       const [cmd, args] = importArgs(config, {
@@ -642,7 +1085,8 @@ async function main() {
         }
       );
       if (!res.ok) throw new Error(`engine HTTP ${res.status}`);
-      const rate = Number(res.headers.get('x-sample-rate')) || 44100;
+      const fallbackRate = config.engine === 'irodori' ? 48000 : 44100;
+      const rate = Number(res.headers.get('x-sample-rate')) || fallbackRate;
       const pcm = Buffer.from(await res.arrayBuffer());
       const file = path.join(dir, `take-${body.seed}.wav`);
       fs.writeFileSync(file, wavFile(pcm, rate));
@@ -654,7 +1098,7 @@ async function main() {
     return 0;
   }
   console.error(
-    'usage: voice.js on | off | status | stop | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]'
+    'usage: voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]'
   );
   return 1;
 }

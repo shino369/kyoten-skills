@@ -64,12 +64,104 @@ const SPEECH_DEFAULT = {
   win32: '~/AppData/Local/Programs/speech.cpp/current/speech.exe',
 };
 
+/** Default voice file when running an Irodori-TTS model (distinct codec from Drama-3). */
+export const IRODORI_DEFAULT_VOICE_FILE = 'voices/echan-irodori.voice.gguf';
+
+/** Named `--model` presets accepted on the CLI and in `config.json`. */
+export const MODEL_PRESETS = Object.freeze({
+  'drama-3-ja': {
+    model: '~/Models/drama-3-japanese/Drama-35B-A3B-Japanese-v3-Q4_K.gguf',
+    engine: /** @type {'drama'} */ ('drama'),
+    steps: /** @type {number | null} */ (null),
+    summary: 'Drama-3-Japanese Q4_K (~22 GB VRAM, most expressive)',
+  },
+  drama: {
+    model: '~/Models/drama-3-japanese/Drama-35B-A3B-Japanese-v3-Q4_K.gguf',
+    engine: /** @type {'drama'} */ ('drama'),
+    steps: /** @type {number | null} */ (null),
+    summary: 'Alias for drama-3-ja',
+  },
+  'irodori-tts-mf': {
+    model: 'irodori-tts-mf',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (null),
+    summary: 'Irodori-TTS v4.1 Small MF (4 steps, fastest, ~2 GB VRAM)',
+  },
+  'irodori-tts-16': {
+    model: 'irodori-tts',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (16),
+    summary:
+      'Irodori-TTS v4.1 Small RF (16 steps, fast/quality balance, ~2 GB VRAM)',
+  },
+  'irodori-tts-40': {
+    model: 'irodori-tts',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (40),
+    summary:
+      'Irodori-TTS v4.1 Small RF (40 steps, highest Small quality, ~2 GB VRAM)',
+  },
+  'irodori-tts-large': {
+    model: 'irodori-tts-large',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (null),
+    summary: 'Irodori-TTS v4 Large Q8_0 (~3.9 GB VRAM)',
+  },
+});
+
+/**
+ * Expand a preset name such as `irodori-tts-40` or `drama-3-ja`, or pass
+ * through a raw catalog name / `.gguf` file path.
+ *
+ * @param {string} name
+ * @returns {{ preset: string | null, model: string, engine: 'drama' | 'irodori', steps: number | null }}
+ */
+export function resolveModelPreset(name) {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error('model name must not be empty');
+  const key = trimmed.toLowerCase();
+  if (Object.hasOwn(MODEL_PRESETS, key)) {
+    const p = MODEL_PRESETS[/** @type {keyof typeof MODEL_PRESETS} */ (key)];
+    return { preset: key, model: p.model, engine: p.engine, steps: p.steps };
+  }
+  return {
+    preset: null,
+    model: trimmed,
+    engine: detectEngine(trimmed),
+    steps: null,
+  };
+}
+
+export const IRODORI_DEFAULTS = {
+  /** Optional style caption passed as `instructions` (steers delivery over the voice file). Empty omits it. */
+  instructions: '',
+  /** Optional diffusion step count (`null` uses the model default: 4 for MF, 40 for RF; 16 balances RF speed/quality). */
+  steps: /** @type {number | null} */ (null),
+  /** Optional speaking rate multiplier (`null` uses the model default 1.0; valid 0.25–4.0). */
+  speed: /** @type {number | null} */ (null),
+  /** Map Drama `[tag]` names to Irodori inline emoji; unmapped tags are stripped so Irodori never reads them aloud. */
+  tagEmoji: /** @type {Record<string, string>} */ ({
+    '[甘えるように]': '😊',
+    '[優しく]': '🫶',
+    '[からかうように]': '😏',
+    '[呆れたように]': '🙄',
+    '[囁き]': '👂',
+    '[心配そうに]': '🥺',
+    '[得意げに]': '😎',
+  }),
+};
+
 export const DEFAULTS = {
   speech: SPEECH_DEFAULT.posix,
+  /** TTS engine family: `'auto'` detects `'irodori'` from the model name, otherwise `'drama'`. */
+  engine: /** @type {'auto' | 'drama' | 'irodori'} */ ('auto'),
+  /** Optional `speech serve --device` value (`auto`, `gpu`, `cpu`, or a `speech devices` name); null omits the flag. */
+  device: /** @type {string | null} */ (null),
   model: '~/Models/drama-3-japanese/Drama-35B-A3B-Japanese-v3-Q4_K.gguf',
   voiceFile: 'voices/echan.voice.gguf',
   voice: 'echan',
   port: 8199,
+  irodori: IRODORI_DEFAULTS,
   maxChars: 600,
   /**
    * Max characters per synthesis request. Keeping takes <= 50 chars lowers
@@ -153,7 +245,36 @@ export const DEFAULTS = {
   },
 };
 
-/** @typedef {typeof DEFAULTS} VoiceConfig */
+/** @typedef {Omit<typeof DEFAULTS, 'engine'> & { engine: 'drama' | 'irodori' }} VoiceConfig */
+
+/**
+ * Resolve the TTS engine family (`'drama'` or `'irodori'`) from an explicit
+ * setting or the model name/path.
+ *
+ * @param {string} model
+ * @param {string} [explicit]
+ * @returns {'drama' | 'irodori'}
+ */
+export function detectEngine(model, explicit = 'auto') {
+  if (explicit === 'irodori' || explicit === 'drama') return explicit;
+  return /irodori/i.test(path.basename(model)) ? 'irodori' : 'drama';
+}
+
+/**
+ * Whether `model` is a filesystem path rather than a `speech models` catalog
+ * name such as `irodori-tts-mf` or `irodori-tts:q8_0`.
+ *
+ * @param {string} model
+ */
+function isModelPath(model) {
+  return (
+    model === '~' ||
+    model.startsWith('~/') ||
+    model.includes('/') ||
+    model.includes('\\') ||
+    /\.gguf$/i.test(model)
+  );
+}
 
 /**
  * @param {string} p
@@ -178,7 +299,7 @@ export function loadConfig(
   home = os.homedir(),
   platform = process.platform
 ) {
-  /** @type {Partial<VoiceConfig>} */
+  /** @type {Partial<typeof DEFAULTS>} */
   let user = {};
   try {
     user = JSON.parse(read(path.join(dir, 'config.json'), 'utf8'));
@@ -196,6 +317,28 @@ export function loadConfig(
   };
   const make = { ...DEFAULTS.make, ...(user.make ?? {}) };
   const spoken = { ...DEFAULTS.spoken, ...(user.spoken ?? {}) };
+  const rawModelInput = user.model ?? DEFAULTS.model;
+  const presetMatch = Object.hasOwn(MODEL_PRESETS, rawModelInput.toLowerCase())
+    ? MODEL_PRESETS[
+        /** @type {keyof typeof MODEL_PRESETS} */ (rawModelInput.toLowerCase())
+      ]
+    : null;
+  const rawModel = presetMatch ? presetMatch.model : rawModelInput;
+  const engine = detectEngine(
+    rawModel,
+    user.engine ?? (presetMatch ? presetMatch.engine : DEFAULTS.engine)
+  );
+  const irodori = {
+    ...IRODORI_DEFAULTS,
+    ...(presetMatch?.steps !== null && presetMatch?.steps !== undefined
+      ? { steps: presetMatch.steps }
+      : {}),
+    ...(user.irodori ?? {}),
+    tagEmoji: {
+      ...IRODORI_DEFAULTS.tagEmoji,
+      ...(user.irodori?.tagEmoji ?? {}),
+    },
+  };
   const rawProgress = /** @type {unknown} */ (user.progress);
   const progress =
     typeof rawProgress === 'boolean'
@@ -208,10 +351,16 @@ export function loadConfig(
           };
   const speech =
     platform === 'win32' ? SPEECH_DEFAULT.win32 : SPEECH_DEFAULT.posix;
+  const defaultVoiceFile =
+    engine === 'irodori' ? IRODORI_DEFAULT_VOICE_FILE : DEFAULTS.voiceFile;
   const config = {
     ...DEFAULTS,
     speech,
+    voiceFile: defaultVoiceFile,
     ...user,
+    model: rawModel,
+    engine,
+    irodori,
     style,
     tagger,
     make,
@@ -229,7 +378,9 @@ export function loadConfig(
     config.speech.includes('/') || config.speech.includes('\\')
       ? resolvePath(config.speech, dir, home)
       : config.speech;
-  config.model = resolvePath(config.model, dir, home);
+  config.model = isModelPath(config.model)
+    ? resolvePath(config.model, dir, home)
+    : config.model;
   config.voiceFile = resolvePath(config.voiceFile, dir, home);
   config.tagger.local.model = resolvePath(config.tagger.local.model, dir, home);
   return config;

@@ -2,21 +2,28 @@ import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import { DEFAULTS } from '../config.js';
 import {
+  applyModelConfig,
   applyVoiceConfig,
   candidateRequests,
   engineArgs,
   importArgs,
   localArgs,
+  modelPresetLines,
   parseImportArgs,
+  parseModelOptions,
   pickArgs,
+  reloadEngine,
   startEngine,
+  startLocalTagger,
   statusLines,
   stopEngine,
+  stopSpeechEngine,
   wavFile,
 } from '../voice.js';
 
 const config = {
   ...DEFAULTS,
+  engine: 'drama',
   speech: '/bin/speech',
   model: '/m/drama.gguf',
   voiceFile: '/plug/voices/echan.voice.gguf',
@@ -24,6 +31,13 @@ const config = {
     ...DEFAULTS.tagger,
     local: { ...DEFAULTS.tagger.local, model: '/m/qwen.gguf' },
   },
+};
+
+const irodoriConfig = {
+  ...config,
+  engine: 'irodori',
+  model: 'irodori-tts-mf',
+  voiceFile: '/plug/voices/echan-irodori.voice.gguf',
 };
 
 describe('engineArgs', () => {
@@ -59,6 +73,25 @@ describe('engineArgs', () => {
 
   test('should serve without a voice before voice.js make', () => {
     expect(engineArgs(config, false)[1]).not.toContain('--add-voice');
+  });
+
+  test('should pass --device when configured and keep catalog model names verbatim', () => {
+    expect(engineArgs({ ...irodoriConfig, device: 'cpu' }, true)).toEqual([
+      '/bin/speech',
+      [
+        'serve',
+        'irodori-tts-mf',
+        'qwen3-asr-0.6b',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '8199',
+        '--device',
+        'cpu',
+        '--add-voice',
+        'echan=/plug/voices/echan-irodori.voice.gguf',
+      ],
+    ]);
   });
 });
 
@@ -167,6 +200,98 @@ describe('stopEngine', () => {
   });
 });
 
+describe('stopSpeechEngine and reloadEngine', () => {
+  test('should stop only playback and speech serve, leaving local tagger running', () => {
+    const stop = vi.fn();
+    const claim = vi.fn();
+    stopSpeechEngine('/state', { stop, claim });
+    expect(claim).toHaveBeenCalledWith('/state');
+    expect(stop.mock.calls.map((c) => c[0])).toEqual([
+      path.join('/state', 'say.pid'),
+      path.join('/state', 'server.pid'),
+    ]);
+    expect(stop.mock.calls[1][1]).toEqual({ say: ['speech'] });
+  });
+
+  test('should wait for the old server to stop answering before starting the new model', async () => {
+    const stop = vi.fn();
+    const claim = vi.fn();
+    const spawn = vi.fn(() => ({ pid: 5555, unref: vi.fn() }));
+    const writePid = vi.fn();
+    const states = [true, true, false, false, true];
+    let idx = 0;
+    const up = vi.fn(async () => states[Math.min(idx++, states.length - 1)]);
+
+    const out = await reloadEngine(irodoriConfig, '/state', {
+      up,
+      spawn,
+      writePid,
+      exists: () => true,
+      stop,
+      claim,
+      pollMs: 1,
+      stopDeadlineMs: 500,
+      deadlineMs: 500,
+    });
+    expect(stop.mock.calls.map((c) => c[0])).toEqual([
+      path.join('/state', 'say.pid'),
+      path.join('/state', 'server.pid'),
+    ]);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(out).toMatch(/engine up on port 8199/);
+  });
+
+  test('should abort reload without spawning if the old server never releases the port', async () => {
+    const spawn = vi.fn();
+    const out = await reloadEngine(irodoriConfig, '/state', {
+      up: async () => true,
+      spawn,
+      writePid: vi.fn(),
+      exists: () => true,
+      stop: vi.fn(),
+      claim: vi.fn(),
+      pollMs: 1,
+      stopDeadlineMs: 10,
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(out).toMatch(/did not stop/);
+  });
+});
+
+describe('startLocalTagger', () => {
+  test('should skip spawning when the local tagger already answers', async () => {
+    const spawn = vi.fn();
+    const writePid = vi.fn();
+    const out = await startLocalTagger(config, {
+      up: async () => true,
+      spawn,
+      writePid,
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(writePid).not.toHaveBeenCalled();
+    expect(out).toMatch(/already up/);
+  });
+
+  test('should spawn llama-server detached and record tagger.pid when down', async () => {
+    const child = { pid: 7777, unref: vi.fn() };
+    const spawn = vi.fn(() => child);
+    const writePid = vi.fn();
+    const out = await startLocalTagger(config, {
+      up: async () => false,
+      spawn,
+      writePid,
+    });
+    expect(spawn).toHaveBeenCalledWith(
+      'llama-server',
+      expect.arrayContaining(['-m', '/m/qwen.gguf']),
+      expect.objectContaining({ detached: true })
+    );
+    expect(writePid).toHaveBeenCalledWith('tagger.pid', 7777);
+    expect(child.unref).toHaveBeenCalled();
+    expect(out).toMatch(/local tagger starting/);
+  });
+});
+
 describe('statusLines', () => {
   test('should say which tagger runs and whether a key was found, never the key', () => {
     const lines = statusLines(config, {
@@ -225,6 +350,20 @@ describe('statusLines', () => {
       /tagger: agent \(jev off: all speech rewritten by agent\)/
     );
   });
+
+  test('should display the resolved engine family, steps, and optional device', () => {
+    const lines = statusLines(
+      {
+        ...irodoriConfig,
+        irodori: { ...DEFAULTS.irodori, steps: 40 },
+        device: 'Vulkan0',
+      },
+      { up: true, key: null, voiceFile: true }
+    ).join('\n');
+    expect(lines).toContain(
+      'engine: up (port 8199, irodori-tts-mf, irodori, steps=40, Vulkan0)'
+    );
+  });
 });
 
 describe('wavFile', () => {
@@ -254,6 +393,23 @@ describe('candidateRequests', () => {
     });
     expect(out[5].seed).toBe(6);
   });
+
+  test('should pass caption in instructions (and optional steps) for Irodori-TTS', () => {
+    const out = candidateRequests({
+      ...irodoriConfig,
+      irodori: { ...DEFAULTS.irodori, steps: 16 },
+    });
+    expect(out).toHaveLength(6);
+    expect(out[0]).toEqual({
+      input: irodoriConfig.make.line,
+      instructions: irodoriConfig.make.caption,
+      voice: 'none',
+      seed: 1,
+      response_format: 'pcm',
+      steps: 16,
+    });
+    expect(candidateRequests(irodoriConfig)[0]).not.toHaveProperty('steps');
+  });
 });
 
 describe('pickArgs', () => {
@@ -274,6 +430,18 @@ describe('pickArgs', () => {
   test('should refuse a pick outside 1 to 6', () => {
     expect(() => pickArgs(config, 7)).toThrow(/1 to 6/);
     expect(() => pickArgs(config, Number.NaN)).toThrow(/1 to 6/);
+  });
+
+  test('should omit --transcript when picking a take for Irodori-TTS', () => {
+    expect(pickArgs(irodoriConfig, 2)).toEqual([
+      '/bin/speech',
+      [
+        'voice',
+        'irodori-tts-mf',
+        path.join('/plug/voices', 'candidates', 'take-2.wav'),
+        '/plug/voices/echan-irodori.voice.gguf',
+      ],
+    ]);
   });
 });
 
@@ -376,6 +544,26 @@ describe('importArgs', () => {
       })
     ).toThrow(/transcript/);
   });
+
+  test('should build audio-only speech voice argv without --transcript for Irodori-TTS', () => {
+    expect(
+      importArgs(irodoriConfig, {
+        wavPath: '/tmp/sample.wav',
+        outPath: '/plug/voices/custom-irodori.voice.gguf',
+        lufs: -18,
+      })
+    ).toEqual([
+      '/bin/speech',
+      [
+        'voice',
+        'irodori-tts-mf',
+        '/tmp/sample.wav',
+        '--lufs',
+        '-18',
+        '/plug/voices/custom-irodori.voice.gguf',
+      ],
+    ]);
+  });
 });
 
 describe('applyVoiceConfig', () => {
@@ -404,5 +592,185 @@ describe('applyVoiceConfig', () => {
       voice: 'myvoice',
       voiceFile: 'voices/myvoice.voice.gguf',
     });
+  });
+});
+
+describe('parseModelOptions', () => {
+  test('should parse --model, --device, and --steps in both space and equals forms', () => {
+    expect(
+      parseModelOptions([
+        '--model',
+        'irodori-tts-40',
+        '--device=Vulkan0',
+        '--steps',
+        '16',
+      ])
+    ).toEqual({ model: 'irodori-tts-40', device: 'Vulkan0', steps: 16 });
+    expect(
+      parseModelOptions(['--model=drama-3-ja', '--steps=default'])
+    ).toEqual({ model: 'drama-3-ja', device: undefined, steps: null });
+    expect(
+      parseModelOptions(['irodori-tts-mf'], { allowPositionalModel: true })
+    ).toEqual({ model: 'irodori-tts-mf', device: undefined, steps: undefined });
+  });
+
+  test('should reject unknown flags, unexpected args, missing flag values, or bad --steps', () => {
+    expect(() => parseModelOptions(['--bogus'])).toThrow(/unknown option/);
+    expect(() => parseModelOptions(['extra'])).toThrow(/unexpected argument/);
+    expect(() => parseModelOptions(['--model'])).toThrow(/--model requires/);
+    expect(() => parseModelOptions(['--model='])).toThrow(/--model requires/);
+    expect(() => parseModelOptions(['--model', '--device'])).toThrow(
+      /--model requires/
+    );
+    expect(() => parseModelOptions(['--device'])).toThrow(/--device requires/);
+    expect(() => parseModelOptions(['--device', '--steps', '16'])).toThrow(
+      /--device requires/
+    );
+    expect(() => parseModelOptions(['--steps'])).toThrow(/--steps requires/);
+    expect(() => parseModelOptions(['--steps', '0'])).toThrow(
+      /positive integer/
+    );
+    expect(() => parseModelOptions(['--steps=abc'])).toThrow(
+      /positive integer/
+    );
+  });
+});
+
+describe('applyModelConfig', () => {
+  test('should switch to irodori-tts-40, preserve unrelated config, and clear built-in voiceFile', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() =>
+        JSON.stringify({
+          jev: false,
+          progress: true,
+          voiceFile: 'voices/echan.voice.gguf',
+        })
+      ),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyModelConfig(
+      '/plug',
+      { model: 'irodori-tts-40', device: 'Vulkan0' },
+      { fs: files }
+    );
+    expect(res).toEqual({
+      preset: 'irodori-tts-40',
+      model: 'irodori-tts',
+      engine: 'irodori',
+      steps: 40,
+      device: 'Vulkan0',
+      customVoiceFile: null,
+    });
+    expect(JSON.parse(written)).toEqual({
+      jev: false,
+      progress: true,
+      model: 'irodori-tts',
+      irodori: { steps: 40 },
+      device: 'Vulkan0',
+    });
+  });
+
+  test('should switch back to drama-3-ja, drop irodori.steps, clear auto device, and preserve custom voiceFile', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() =>
+        JSON.stringify({
+          model: 'irodori-tts',
+          irodori: { steps: 40 },
+          device: 'Vulkan0',
+          voiceFile: 'voices/mycustom.voice.gguf',
+        })
+      ),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyModelConfig(
+      '/plug',
+      { model: 'drama-3-ja', device: 'auto' },
+      { fs: files }
+    );
+    expect(res).toEqual({
+      preset: 'drama-3-ja',
+      model: DEFAULTS.model,
+      engine: 'drama',
+      steps: null,
+      device: null,
+      customVoiceFile: 'voices/mycustom.voice.gguf',
+    });
+    expect(JSON.parse(written)).toEqual({
+      model: DEFAULTS.model,
+      voiceFile: 'voices/mycustom.voice.gguf',
+    });
+  });
+
+  test('should honor explicit current.engine when updating --steps without --model', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() =>
+        JSON.stringify({
+          model: '~/Models/custom-tts.gguf',
+          engine: 'irodori',
+        })
+      ),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyModelConfig('/plug', { steps: 16 }, { fs: files });
+    expect(res).toEqual({
+      preset: null,
+      model: '~/Models/custom-tts.gguf',
+      engine: 'irodori',
+      steps: 16,
+      device: null,
+      customVoiceFile: null,
+    });
+    expect(JSON.parse(written)).toEqual({
+      model: '~/Models/custom-tts.gguf',
+      engine: 'irodori',
+      irodori: { steps: 16 },
+    });
+  });
+
+  test('should clear preset steps when --steps default is used on a saved preset name', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() => JSON.stringify({ model: 'irodori-tts-16' })),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyModelConfig('/plug', { steps: null }, { fs: files });
+    expect(res.steps).toBeNull();
+    expect(res.model).toBe('irodori-tts');
+    expect(JSON.parse(written)).toEqual({ model: 'irodori-tts' });
+  });
+
+  test('should report preset steps when updating --device alone on a saved preset name', () => {
+    const files = {
+      readFileSync: vi.fn(() => JSON.stringify({ model: 'irodori-tts-16' })),
+      writeFileSync: vi.fn(),
+    };
+    const res = applyModelConfig('/plug', { device: 'Vulkan0' }, { fs: files });
+    expect(res.steps).toBe(16);
+    expect(res.device).toBe('Vulkan0');
+  });
+});
+
+describe('modelPresetLines', () => {
+  test('should show active model metadata and list named presets', () => {
+    const out = modelPresetLines({
+      ...irodoriConfig,
+      irodori: { ...DEFAULTS.irodori, steps: 16 },
+    }).join('\n');
+    expect(out).toContain('active: irodori-tts-mf, irodori, steps=16');
+    expect(out).toContain('drama-3-ja');
+    expect(out).toContain('irodori-tts-40');
+    expect(out).toContain('irodori-tts-16');
+    expect(out).toContain('irodori-tts-mf');
   });
 });

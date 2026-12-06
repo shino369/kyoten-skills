@@ -1,13 +1,15 @@
 # `kyoten-voice` — Japanese Speech Stop-Hook Plugin for kyoten
 
 Speak the coding agent's final Japanese reply aloud using local
-[Drama-3-Japanese](https://huggingface.co/Aratako/Drama-3-Japanese) (`Q4_K` GGUF) on
+[Drama-3-Japanese](https://huggingface.co/Aratako/Drama-3-Japanese) (`Q4_K` GGUF) or
+[Irodori-TTS](https://huggingface.co/Aratako/Irodori-TTS-v4.1-Small) (`irodori-tts-mf` /
+`irodori-tts` / `irodori-tts-large`, MIT, ~2 GB VRAM) on
 [`speech.cpp`](https://github.com/nyosegawa/speech.cpp), with automatic emotion-tag selection,
 2-stage ASR take verification, overlap-free interruption, custom user sample-voice import,
 long-reply summarization, optional mid-task progress notes, and an optional full LLM rewrite
 mode (`"jev": false`) that turns file paths and commands into natural spoken words.
 
-Supports **Claude Code** (including `dscc`), **Codex**, and **Antigravity CLI (`agy`)** on
+Supports **Claude Code** (including `dscc`), **Codex**, **DeepSeek Harness (`dsh`)**, and **Antigravity CLI (`agy`)** on
 **macOS (Apple Silicon / Metal)** and **Windows 11 (Vulkan, e.g. RTX 5090)**.
 
 ---
@@ -120,12 +122,13 @@ sequenceDiagram
 
 ### 2.3 Required Models
 
-| Model                                      | Size     | Purpose                                                                                                                                   | Default location / loading                                        |
-| ------------------------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| **Drama-3-Japanese `Q4_K` GGUF**           | ~22.4 GB | Japanese TTS synthesis (`Drama-35B-A3B-Japanese-v3-Q4_K.gguf`)                                                                            | `~/Models/drama-3-japanese/` (manual download below)              |
-| **Qwen3-ASR-0.6B** (`qwen3-asr-0.6b`)      | ~0.84 GB | Take verification for dropped words / early EOS, and auto-transcription during `voice.js import` (optional: set `"asr": null` to disable) | Auto-downloaded & cached by `speech serve` on first `voice.js on` |
-| **Voice file** (`voices/echan.voice.gguf`) | ~13 KB   | Default synthesized anime-girl reference voice (replaceable with your own sample — see §5)                                                | Bundled in `hooks/kyoten-voice/voices/echan.voice.gguf`           |
-| _Optional:_ `Qwen3.5-4B-Q4_K_M.gguf`       | ~3 GB    | Only if using `"tagger": "local"` or `"spoken.writer": "local"` with `llama-server`                                                       | `~/Models/llm/Qwen3.5-4B-Q4_K_M.gguf`                             |
+| Model                                                                                 | Size        | Purpose                                                                                                                                   | Default location / loading                                        |
+| ------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| **Drama-3-Japanese `Q4_K` GGUF**                                                      | ~22.4 GB    | Most expressive Japanese TTS (`Drama-35B-A3B-Japanese-v3-Q4_K.gguf`, default)                                                             | `~/Models/drama-3-japanese/` (manual download below)              |
+| _Alternative:_ **Irodori-TTS** (`irodori-tts-mf`, `irodori-tts`, `irodori-tts-large`) | ~1.9–3.9 GB | Lightweight MIT Japanese TTS (~2.5–3 GB VRAM; coexists with local LLMs on 24–32 GB GPUs)                                                  | Auto-downloaded & cached by `speech serve` on first `voice.js on` |
+| **Qwen3-ASR-0.6B** (`qwen3-asr-0.6b`)                                                 | ~0.84 GB    | Take verification for dropped words / early EOS, and auto-transcription during `voice.js import` (optional: set `"asr": null` to disable) | Auto-downloaded & cached by `speech serve` on first `voice.js on` |
+| **Voice files** (`voices/echan.voice.gguf`, `voices/echan-irodori.voice.gguf`)        | ~13–50 KB   | Default synthesized anime-girl reference voices for Drama-3 and Irodori-TTS (replaceable with your own sample — see §5)                   | Bundled in `hooks/kyoten-voice/voices/`                           |
+| _Optional:_ `Qwen3.5-4B-Q4_K_M.gguf`                                                  | ~3 GB       | Only if using `"tagger": "local"` or `"spoken.writer": "local"` with `llama-server`                                                       | `~/Models/llm/Qwen3.5-4B-Q4_K_M.gguf`                             |
 
 > **License note:** Drama-3-Japanese is released under the Fish Audio Community License
 > (personal/non-commercial use). Model weights are never committed to git; download them directly
@@ -371,9 +374,12 @@ expand under your home directory; relative paths resolve under the plugin folder
 | Key                                          | Default                                                                                                  | Meaning                                                                                                                                                                                                                                                                   |
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `speech`                                     | `~/.local/bin/speech` (POSIX) / `~/AppData/Local/Programs/speech.cpp/current/speech.exe` (Windows)       | Path to `speech` binary                                                                                                                                                                                                                                                   |
-| `model`                                      | `~/Models/drama-3-japanese/Drama-35B-A3B-Japanese-v3-Q4_K.gguf`                                          | Drama-3-Japanese GGUF path                                                                                                                                                                                                                                                |
+| `engine`                                     | `"auto"`                                                                                                 | `"auto"` (detects `"irodori"` from `model`, else `"drama"`), `"drama"`, or `"irodori"`                                                                                                                                                                                    |
+| `device`                                     | `null`                                                                                                   | Optional `speech serve --device` value (`"auto"`, `"gpu"`, `"cpu"`, or a `speech devices` name); `null` omits the flag                                                                                                                                                    |
+| `model`                                      | `~/Models/drama-3-japanese/Drama-35B-A3B-Japanese-v3-Q4_K.gguf`                                          | Drama-3 GGUF path, or a `speech models` catalog name (`"irodori-tts-mf"`, `"irodori-tts"`, `"irodori-tts-large"`, `"irodori-tts-mf:q8_0"`, …)                                                                                                                             |
 | `voice`                                      | `"echan"`                                                                                                | Registered voice name passed to `speech serve --add-voice` and `/v1/audio/speech`                                                                                                                                                                                         |
-| `voiceFile`                                  | `"voices/echan.voice.gguf"`                                                                              | Path to the `.voice.gguf` file                                                                                                                                                                                                                                            |
+| `voiceFile`                                  | `"voices/echan.voice.gguf"` (Drama) / `"voices/echan-irodori.voice.gguf"` (Irodori)                      | Path to the `.voice.gguf` file (auto-selects the matching codec default when omitted)                                                                                                                                                                                     |
+| `irodori`                                    | `{ instructions: "", steps: null, speed: null, tagEmoji: { ... } }`                                      | Irodori-TTS request options: optional `instructions` caption, `steps` override (e.g. `16` on RF `irodori-tts`), `speed`, and `[tag]` → emoji map (unmapped tags are stripped so Irodori never reads them aloud)                                                           |
 | `port`                                       | `8199`                                                                                                   | Loopback HTTP port for `speech serve`                                                                                                                                                                                                                                     |
 | `maxChars`                                   | `600`                                                                                                    | Maximum shaped characters spoken in `full` / `chunks` modes                                                                                                                                                                                                               |
 | `chunkChars`                                 | `50`                                                                                                     | Maximum characters per synthesis request                                                                                                                                                                                                                                  |
@@ -478,6 +484,22 @@ _(Or set `"style": { "tagger": "local" }` and `"spoken": { "writer": "local" }` 
 }
 ```
 
+#### E. Lightweight Irodori-TTS (coexists with a local LLM on 24–32 GB GPUs)
+
+Switch `model` to `"irodori-tts-mf"` (4 steps, fastest, ~2 GB VRAM) or `"irodori-tts"` (RF, higher quality; set `"steps": 16` for a good speed/quality balance). `engine` auto-detects `"irodori"`, `voiceFile` defaults to `voices/echan-irodori.voice.gguf`, Drama `[tags]` are converted to Irodori inline emoji automatically, and `voice.js import` works without `--transcript`:
+
+```json
+{
+  "model": "irodori-tts-mf",
+  "irodori": {
+    "steps": null,
+    "instructions": ""
+  }
+}
+```
+
+_(For higher-quality RF Irodori-TTS, use `"model": "irodori-tts"` with `"irodori": { "steps": 16 }`. Run `voice.js off && voice.js on` after changing models.)_
+
 ---
 
 ## 7. Daily Usage
@@ -485,10 +507,16 @@ _(Or set `"style": { "tagger": "local" }` and `"spoken": { "writer": "local" }` 
 With `kyoten plugin run` (works from any directory; `pnpm plugin run kyoten-voice …` inside the workspace):
 
 ```bash
-kyoten plugin run kyoten-voice on                           # start speech serve (~24 GB VRAM/RAM)
-kyoten plugin run kyoten-voice status                       # engine state, active voice, tagger
-kyoten plugin run kyoten-voice test "おじさん、聞こえてる？"  # synthesize & play a line
-kyoten plugin run kyoten-voice off                          # stop playback + engine (frees VRAM)
+kyoten plugin run kyoten-voice on                                     # start speech serve with configured model
+kyoten plugin run kyoten-voice on --model irodori-tts-40              # switch to Irodori RF (40 steps) & start/reload
+kyoten plugin run kyoten-voice on --model irodori-tts-16              # switch to Irodori RF (16 steps) & start/reload
+kyoten plugin run kyoten-voice on --model irodori-tts-mf              # switch to Irodori MF (4 steps) & start/reload
+kyoten plugin run kyoten-voice on --model drama-3-ja                  # switch back to Drama-3-Japanese & start/reload
+kyoten plugin run kyoten-voice --model irodori-tts-40                 # update config.json (reloads if already running)
+kyoten plugin run kyoten-voice model                                  # list presets & active model
+kyoten plugin run kyoten-voice status                                 # engine state, active voice, tagger
+kyoten plugin run kyoten-voice test "おじさん、聞こえてる？"           # synthesize & play a line
+kyoten plugin run kyoten-voice off                                    # stop playback + engine (frees VRAM)
 ```
 
 Or run `voice.js` directly:
