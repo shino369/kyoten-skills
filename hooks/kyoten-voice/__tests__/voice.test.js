@@ -14,6 +14,7 @@ import {
   pickArgs,
   reloadEngine,
   startEngine,
+  startLocalTagger,
   statusLines,
   stopEngine,
   stopSpeechEngine,
@@ -254,6 +255,40 @@ describe('stopSpeechEngine and reloadEngine', () => {
     });
     expect(spawn).not.toHaveBeenCalled();
     expect(out).toMatch(/did not stop/);
+  });
+});
+
+describe('startLocalTagger', () => {
+  test('should skip spawning when the local tagger already answers', async () => {
+    const spawn = vi.fn();
+    const writePid = vi.fn();
+    const out = await startLocalTagger(config, {
+      up: async () => true,
+      spawn,
+      writePid,
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(writePid).not.toHaveBeenCalled();
+    expect(out).toMatch(/already up/);
+  });
+
+  test('should spawn llama-server detached and record tagger.pid when down', async () => {
+    const child = { pid: 7777, unref: vi.fn() };
+    const spawn = vi.fn(() => child);
+    const writePid = vi.fn();
+    const out = await startLocalTagger(config, {
+      up: async () => false,
+      spawn,
+      writePid,
+    });
+    expect(spawn).toHaveBeenCalledWith(
+      'llama-server',
+      expect.arrayContaining(['-m', '/m/qwen.gguf']),
+      expect.objectContaining({ detached: true })
+    );
+    expect(writePid).toHaveBeenCalledWith('tagger.pid', 7777);
+    expect(child.unref).toHaveBeenCalled();
+    expect(out).toMatch(/local tagger starting/);
   });
 });
 
@@ -713,6 +748,16 @@ describe('applyModelConfig', () => {
     expect(res.steps).toBeNull();
     expect(res.model).toBe('irodori-tts');
     expect(JSON.parse(written)).toEqual({ model: 'irodori-tts' });
+  });
+
+  test('should report preset steps when updating --device alone on a saved preset name', () => {
+    const files = {
+      readFileSync: vi.fn(() => JSON.stringify({ model: 'irodori-tts-16' })),
+      writeFileSync: vi.fn(),
+    };
+    const res = applyModelConfig('/plug', { device: 'Vulkan0' }, { fs: files });
+    expect(res.steps).toBe(16);
+    expect(res.device).toBe('Vulkan0');
   });
 });
 

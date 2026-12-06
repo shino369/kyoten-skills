@@ -113,6 +113,33 @@ export async function startEngine(config, deps) {
 }
 
 /**
+ * Start the local tagger (`llama-server`) detached unless it already answers on
+ * `config.tagger.local.url`, so reloads never spawn a duplicate or clobber `tagger.pid`.
+ *
+ * @param {VoiceConfig} config
+ * @param {{
+ *   up: () => Promise<boolean>,
+ *   spawn: (cmd: string, args: string[], options: object) => { pid?: number, unref: () => void },
+ *   writePid: (name: string, pid: number) => void,
+ * }} deps
+ * @returns {Promise<string>}
+ */
+export async function startLocalTagger(config, deps) {
+  if (await deps.up()) {
+    return `local tagger already up on ${config.tagger.local.url}`;
+  }
+  const [cmd, args] = localArgs(config);
+  const child = deps.spawn(cmd, args, {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  if (child.pid) deps.writePid('tagger.pid', child.pid);
+  child.unref();
+  return `local tagger starting: ${cmd} on ${config.tagger.local.url}`;
+}
+
+/**
  * Stop playback (advancing generation so any waiting say.js exits) and the
  * speech engine (`server.pid`), leaving any local tagger (`llama-server`) alone.
  *
@@ -607,7 +634,7 @@ export function applyModelConfig(dir, update, deps = {}) {
       ? update.steps
       : update.model !== undefined
         ? resolved.steps
-        : (next.irodori?.steps ?? null);
+        : (next.irodori?.steps ?? resolved.steps ?? null);
 
   if (update.steps !== undefined || update.model !== undefined) {
     const nextIrodori =
@@ -675,6 +702,17 @@ export async function engineUp(port) {
     const res = await fetch(`http://127.0.0.1:${port}/v1/models`, {
       signal: AbortSignal.timeout(300),
     });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** @param {string} baseUrl */
+async function localTaggerUp(baseUrl) {
+  try {
+    const url = new URL('/v1/models', baseUrl);
+    const res = await fetch(url, { signal: AbortSignal.timeout(300) });
     return res.ok;
   } catch {
     return false;
@@ -888,16 +926,12 @@ async function main() {
       );
     }
     if (config.style?.tagger === 'local') {
-      const [cmd, args] = localArgs(config);
-      const child = spawnChild(cmd, args, {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      if (child.pid) writePid('tagger.pid', child.pid);
-      child.unref();
       console.log(
-        `local tagger starting: ${cmd} on ${config.tagger.local.url}`
+        await startLocalTagger(config, {
+          up: () => localTaggerUp(config.tagger.local.url),
+          spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+          writePid,
+        })
       );
     }
     return 0;
