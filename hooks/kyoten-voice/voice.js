@@ -16,6 +16,7 @@ import {
   DEFAULTS,
   IRODORI_DEFAULT_VOICE_FILE,
   MODEL_PRESETS,
+  detectEngine,
   loadConfig,
   resolveModelPreset,
 } from './config.js';
@@ -112,6 +113,45 @@ export async function startEngine(config, deps) {
 }
 
 /**
+ * Stop playback (advancing generation so any waiting say.js exits) and the
+ * speech engine (`server.pid`), leaving any local tagger (`llama-server`) alone.
+ *
+ * @param {string} stateDir
+ * @param {{ stop?: typeof stopRecorded, claim?: typeof claimGeneration }} [deps]
+ */
+export function stopSpeechEngine(stateDir, deps = {}) {
+  const stop = deps.stop ?? stopRecorded;
+  if (deps.claim) deps.claim(stateDir);
+  else if (!deps.stop) claimGeneration(stateDir);
+  stop(path.join(stateDir, 'say.pid'), { say: ['say.js'], player: ['ffplay'] });
+  stop(path.join(stateDir, 'server.pid'), { say: ['speech'] });
+}
+
+/**
+ * Stop the running speech server, wait until it stops answering on `config.port`
+ * so the port and VRAM are released, then start the newly configured model.
+ *
+ * @param {VoiceConfig} config
+ * @param {string} stateDir
+ * @param {Parameters<typeof startEngine>[1] & {
+ *   stop?: typeof stopRecorded,
+ *   claim?: typeof claimGeneration,
+ *   stopDeadlineMs?: number,
+ * }} deps
+ * @returns {Promise<string>}
+ */
+export async function reloadEngine(config, stateDir, deps) {
+  stopSpeechEngine(stateDir, { stop: deps.stop, claim: deps.claim });
+  const pollMs = deps.pollMs ?? 200;
+  const stopDeadline = Date.now() + (deps.stopDeadlineMs ?? 15_000);
+  while (Date.now() < stopDeadline) {
+    if (!(await deps.up())) return startEngine(config, deps);
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  return `previous engine did not stop on port ${config.port}; run voice.js off and retry`;
+}
+
+/**
  * Stop playback (advancing generation so any waiting say.js exits), then the
  * engine and the local tagger when they are still ours.
  *
@@ -120,10 +160,7 @@ export async function startEngine(config, deps) {
  */
 export function stopEngine(stateDir, deps = {}) {
   const stop = deps.stop ?? stopRecorded;
-  if (deps.claim) deps.claim(stateDir);
-  else if (!deps.stop) claimGeneration(stateDir);
-  stop(path.join(stateDir, 'say.pid'), { say: ['say.js'], player: ['ffplay'] });
-  stop(path.join(stateDir, 'server.pid'), { say: ['speech'] });
+  stopSpeechEngine(stateDir, deps);
   stop(path.join(stateDir, 'tagger.pid'), { say: ['llama-server'] });
 }
 
@@ -422,19 +459,45 @@ export function parseModelOptions(argv, options = {}) {
   /** @type {number | null | undefined} */
   let steps;
 
+  /**
+   * @param {number} idx
+   * @param {string} flag
+   * @param {string} message
+   */
+  const takeValue = (idx, flag, message) => {
+    const val = argv[idx + 1];
+    if (val === undefined || !val.trim() || val.startsWith('-')) {
+      throw new Error(message ?? `${flag} requires a value`);
+    }
+    return val;
+  };
+
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--model' && argv[i + 1] !== undefined) {
-      model = argv[++i];
+    if (arg === '--model') {
+      model = takeValue(
+        i,
+        '--model',
+        '--model requires a preset name, catalog name, or .gguf path'
+      );
+      i += 1;
     } else if (arg.startsWith('--model=')) {
       model = arg.slice('--model='.length);
-    } else if (arg === '--device' && argv[i + 1] !== undefined) {
-      device = argv[++i];
+    } else if (arg === '--device') {
+      device = takeValue(i, '--device', '--device requires a device name');
+      i += 1;
     } else if (arg.startsWith('--device=')) {
       device = arg.slice('--device='.length);
-    } else if (arg === '--steps' && argv[i + 1] !== undefined) {
-      const raw = argv[++i];
-      steps = parseStepsValue(raw);
+      if (!device.trim()) throw new Error('--device requires a device name');
+    } else if (arg === '--steps') {
+      steps = parseStepsValue(
+        takeValue(
+          i,
+          '--steps',
+          '--steps requires a positive integer or "default"'
+        )
+      );
+      i += 1;
     } else if (arg.startsWith('--steps=')) {
       steps = parseStepsValue(arg.slice('--steps='.length));
     } else if (arg.startsWith('-')) {
@@ -508,6 +571,13 @@ export function applyModelConfig(dir, update, deps = {}) {
     update.model ??
       (typeof current.model === 'string' ? current.model : DEFAULTS.model)
   );
+  const effectiveEngine =
+    update.model !== undefined
+      ? resolved.engine
+      : detectEngine(
+          resolved.model,
+          typeof current.engine === 'string' ? current.engine : undefined
+        );
   let customVoiceFile = null;
 
   if (update.model !== undefined) {
@@ -522,6 +592,14 @@ export function applyModelConfig(dir, update, deps = {}) {
     } else if (existingVoiceFile) {
       customVoiceFile = existingVoiceFile;
     }
+  } else if (
+    update.steps === null &&
+    resolved.preset &&
+    resolved.steps !== null
+  ) {
+    // Expand saved preset names (e.g. "irodori-tts-16") so loadConfig does not
+    // re-apply the preset's steps after `--steps default`.
+    next.model = resolved.model;
   }
 
   const nextSteps =
@@ -536,7 +614,7 @@ export function applyModelConfig(dir, update, deps = {}) {
       next.irodori && typeof next.irodori === 'object'
         ? { ...next.irodori }
         : {};
-    if (resolved.engine === 'irodori' && nextSteps !== null) {
+    if (effectiveEngine === 'irodori' && nextSteps !== null) {
       nextIrodori.steps = nextSteps;
     } else {
       delete nextIrodori.steps;
@@ -555,8 +633,8 @@ export function applyModelConfig(dir, update, deps = {}) {
   return {
     preset: resolved.preset,
     model: resolved.model,
-    engine: resolved.engine,
-    steps: resolved.engine === 'irodori' ? nextSteps : null,
+    engine: effectiveEngine,
+    steps: effectiveEngine === 'irodori' ? nextSteps : null,
     device: typeof next.device === 'string' ? next.device : null,
     customVoiceFile,
   };
@@ -741,9 +819,8 @@ async function main() {
       prev.voiceFile !== config.voiceFile;
     if (await engineUp(config.port)) {
       if (needsReload) {
-        stopEngine(STATE_DIR);
         console.log(
-          await startEngine(config, {
+          await reloadEngine(config, STATE_DIR, {
             up: () => engineUp(config.port),
             spawn: (cmd, args, options) => spawnChild(cmd, args, options),
             writePid,
@@ -762,6 +839,7 @@ async function main() {
   }
   if (command === 'on') {
     const opts = parseModelOptions(rest);
+    let reloaded = false;
     if (
       opts.model !== undefined ||
       opts.device !== undefined ||
@@ -788,17 +866,27 @@ async function main() {
         prev.device !== config.device ||
         prev.voiceFile !== config.voiceFile;
       if (needsRestart && (await engineUp(config.port))) {
-        stopEngine(STATE_DIR);
+        console.log(
+          await reloadEngine(config, STATE_DIR, {
+            up: () => engineUp(config.port),
+            spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+            writePid,
+            exists: (f) => fs.existsSync(f),
+          })
+        );
+        reloaded = true;
       }
     }
-    console.log(
-      await startEngine(config, {
-        up: () => engineUp(config.port),
-        spawn: (cmd, args, options) => spawnChild(cmd, args, options),
-        writePid,
-        exists: (f) => fs.existsSync(f),
-      })
-    );
+    if (!reloaded) {
+      console.log(
+        await startEngine(config, {
+          up: () => engineUp(config.port),
+          spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+          writePid,
+          exists: (f) => fs.existsSync(f),
+        })
+      );
+    }
     if (config.style?.tagger === 'local') {
       const [cmd, args] = localArgs(config);
       const child = spawnChild(cmd, args, {

@@ -502,6 +502,8 @@ _(For higher-quality RF Irodori-TTS, use `"model": "irodori-tts"` with `"irodori
 
 ---
 
+## 7. Daily Usage
+
 With `kyoten plugin run` (works from any directory; `pnpm plugin run kyoten-voice …` inside the workspace):
 
 ```bash

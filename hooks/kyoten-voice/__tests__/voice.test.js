@@ -12,9 +12,11 @@ import {
   parseImportArgs,
   parseModelOptions,
   pickArgs,
+  reloadEngine,
   startEngine,
   statusLines,
   stopEngine,
+  stopSpeechEngine,
   wavFile,
 } from '../voice.js';
 
@@ -194,6 +196,64 @@ describe('stopEngine', () => {
     ]);
     expect(stop.mock.calls[1][1]).toEqual({ say: ['speech'] });
     expect(stop.mock.calls[2][1]).toEqual({ say: ['llama-server'] });
+  });
+});
+
+describe('stopSpeechEngine and reloadEngine', () => {
+  test('should stop only playback and speech serve, leaving local tagger running', () => {
+    const stop = vi.fn();
+    const claim = vi.fn();
+    stopSpeechEngine('/state', { stop, claim });
+    expect(claim).toHaveBeenCalledWith('/state');
+    expect(stop.mock.calls.map((c) => c[0])).toEqual([
+      path.join('/state', 'say.pid'),
+      path.join('/state', 'server.pid'),
+    ]);
+    expect(stop.mock.calls[1][1]).toEqual({ say: ['speech'] });
+  });
+
+  test('should wait for the old server to stop answering before starting the new model', async () => {
+    const stop = vi.fn();
+    const claim = vi.fn();
+    const spawn = vi.fn(() => ({ pid: 5555, unref: vi.fn() }));
+    const writePid = vi.fn();
+    const states = [true, true, false, false, true];
+    let idx = 0;
+    const up = vi.fn(async () => states[Math.min(idx++, states.length - 1)]);
+
+    const out = await reloadEngine(irodoriConfig, '/state', {
+      up,
+      spawn,
+      writePid,
+      exists: () => true,
+      stop,
+      claim,
+      pollMs: 1,
+      stopDeadlineMs: 500,
+      deadlineMs: 500,
+    });
+    expect(stop.mock.calls.map((c) => c[0])).toEqual([
+      path.join('/state', 'say.pid'),
+      path.join('/state', 'server.pid'),
+    ]);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(out).toMatch(/engine up on port 8199/);
+  });
+
+  test('should abort reload without spawning if the old server never releases the port', async () => {
+    const spawn = vi.fn();
+    const out = await reloadEngine(irodoriConfig, '/state', {
+      up: async () => true,
+      spawn,
+      writePid: vi.fn(),
+      exists: () => true,
+      stop: vi.fn(),
+      claim: vi.fn(),
+      pollMs: 1,
+      stopDeadlineMs: 10,
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(out).toMatch(/did not stop/);
   });
 });
 
@@ -519,10 +579,19 @@ describe('parseModelOptions', () => {
     ).toEqual({ model: 'irodori-tts-mf', device: undefined, steps: undefined });
   });
 
-  test('should reject unknown flags, unexpected args, empty --model, or bad --steps', () => {
+  test('should reject unknown flags, unexpected args, missing flag values, or bad --steps', () => {
     expect(() => parseModelOptions(['--bogus'])).toThrow(/unknown option/);
     expect(() => parseModelOptions(['extra'])).toThrow(/unexpected argument/);
+    expect(() => parseModelOptions(['--model'])).toThrow(/--model requires/);
     expect(() => parseModelOptions(['--model='])).toThrow(/--model requires/);
+    expect(() => parseModelOptions(['--model', '--device'])).toThrow(
+      /--model requires/
+    );
+    expect(() => parseModelOptions(['--device'])).toThrow(/--device requires/);
+    expect(() => parseModelOptions(['--device', '--steps', '16'])).toThrow(
+      /--device requires/
+    );
+    expect(() => parseModelOptions(['--steps'])).toThrow(/--steps requires/);
     expect(() => parseModelOptions(['--steps', '0'])).toThrow(
       /positive integer/
     );
@@ -601,6 +670,49 @@ describe('applyModelConfig', () => {
       model: DEFAULTS.model,
       voiceFile: 'voices/mycustom.voice.gguf',
     });
+  });
+
+  test('should honor explicit current.engine when updating --steps without --model', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() =>
+        JSON.stringify({
+          model: '~/Models/custom-tts.gguf',
+          engine: 'irodori',
+        })
+      ),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyModelConfig('/plug', { steps: 16 }, { fs: files });
+    expect(res).toEqual({
+      preset: null,
+      model: '~/Models/custom-tts.gguf',
+      engine: 'irodori',
+      steps: 16,
+      device: null,
+      customVoiceFile: null,
+    });
+    expect(JSON.parse(written)).toEqual({
+      model: '~/Models/custom-tts.gguf',
+      engine: 'irodori',
+      irodori: { steps: 16 },
+    });
+  });
+
+  test('should clear preset steps when --steps default is used on a saved preset name', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() => JSON.stringify({ model: 'irodori-tts-16' })),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyModelConfig('/plug', { steps: null }, { fs: files });
+    expect(res.steps).toBeNull();
+    expect(res.model).toBe('irodori-tts');
+    expect(JSON.parse(written)).toEqual({ model: 'irodori-tts' });
   });
 });
 
