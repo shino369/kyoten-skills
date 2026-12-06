@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * voice.js on | off | status | stop | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]
+ * voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]
  *
- * The engine (speech serve, about 21–24 GB) runs only when the user turns it on;
+ * The engine (speech serve) runs only when the user turns it on;
  * the Stop hook never starts it. With style.tagger "local", `on` also starts
  * llama-server for the tagger.
  */
@@ -12,7 +12,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from './config.js';
+import {
+  DEFAULTS,
+  IRODORI_DEFAULT_VOICE_FILE,
+  MODEL_PRESETS,
+  loadConfig,
+  resolveModelPreset,
+} from './config.js';
 import { claimGeneration, stopRecorded } from './proc.js';
 import { toSpeech } from './speech.js';
 import { readJevKey, resolveTagger } from './tag.js';
@@ -147,6 +153,11 @@ export function statusLines(config, facts) {
     `port ${config.port}`,
     path.basename(config.model),
     config.engine,
+    ...(config.engine === 'irodori' &&
+    typeof config.irodori?.steps === 'number' &&
+    config.irodori.steps > 0
+      ? [`steps=${config.irodori.steps}`]
+      : []),
     ...(config.device ? [config.device] : []),
   ].join(', ');
   return [
@@ -395,6 +406,190 @@ export function applyVoiceConfig(dir, update, deps = {}) {
   return { voice: update.voice, voiceFile: storedFile };
 }
 
+/**
+ * Parse model/device/steps flags shared by `voice.js on`, `voice.js model`, and
+ * top-level `voice.js --model <name>`.
+ *
+ * @param {string[]} argv
+ * @param {{ allowPositionalModel?: boolean }} [options]
+ * @returns {{ model?: string, device?: string, steps?: number | null }}
+ */
+export function parseModelOptions(argv, options = {}) {
+  /** @type {string | undefined} */
+  let model;
+  /** @type {string | undefined} */
+  let device;
+  /** @type {number | null | undefined} */
+  let steps;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--model' && argv[i + 1] !== undefined) {
+      model = argv[++i];
+    } else if (arg.startsWith('--model=')) {
+      model = arg.slice('--model='.length);
+    } else if (arg === '--device' && argv[i + 1] !== undefined) {
+      device = argv[++i];
+    } else if (arg.startsWith('--device=')) {
+      device = arg.slice('--device='.length);
+    } else if (arg === '--steps' && argv[i + 1] !== undefined) {
+      const raw = argv[++i];
+      steps = parseStepsValue(raw);
+    } else if (arg.startsWith('--steps=')) {
+      steps = parseStepsValue(arg.slice('--steps='.length));
+    } else if (arg.startsWith('-')) {
+      throw new Error(
+        `unknown option: ${arg} (expected --model <name>, --device <name>, or --steps <N|default>)`
+      );
+    } else if (options.allowPositionalModel && model === undefined) {
+      model = arg;
+    } else {
+      throw new Error(`unexpected argument: ${arg}`);
+    }
+  }
+  if (model !== undefined && !model.trim()) {
+    throw new Error(
+      '--model requires a preset name, catalog name, or .gguf path'
+    );
+  }
+  return { model, device, steps };
+}
+
+/**
+ * @param {string} raw
+ * @returns {number | null}
+ */
+function parseStepsValue(raw) {
+  if (raw === 'default' || raw === 'auto' || raw === 'null') return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error('--steps must be a positive integer or "default"');
+  }
+  return n;
+}
+
+const DEFAULT_VOICE_FILES = new Set([
+  DEFAULTS.voiceFile,
+  IRODORI_DEFAULT_VOICE_FILE,
+]);
+
+/**
+ * Merge a model preset (and optional `--device` / `--steps`) into `<dir>/config.json`
+ * without losing unrelated user settings. Built-in default `voiceFile` values are
+ * cleared when switching engines so `loadConfig` picks the matching codec default.
+ *
+ * @param {string} dir
+ * @param {{ model?: string, device?: string, steps?: number | null }} update
+ * @param {{ fs?: Pick<typeof fs, 'readFileSync' | 'writeFileSync'> }} [deps]
+ * @returns {{
+ *   preset: string | null,
+ *   model: string,
+ *   engine: 'drama' | 'irodori',
+ *   steps: number | null,
+ *   device: string | null,
+ *   customVoiceFile: string | null,
+ * }}
+ */
+export function applyModelConfig(dir, update, deps = {}) {
+  const files = deps.fs ?? fs;
+  const configPath = path.join(dir, 'config.json');
+  /** @type {Record<string, any>} */
+  let current = {};
+  try {
+    current = JSON.parse(String(files.readFileSync(configPath, 'utf8')));
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') {
+      throw error;
+    }
+  }
+
+  const next = { ...current };
+  const resolved = resolveModelPreset(
+    update.model ??
+      (typeof current.model === 'string' ? current.model : DEFAULTS.model)
+  );
+  let customVoiceFile = null;
+
+  if (update.model !== undefined) {
+    next.model = resolved.model;
+    delete next.engine;
+    const existingVoiceFile =
+      typeof next.voiceFile === 'string'
+        ? next.voiceFile.replaceAll('\\', '/')
+        : null;
+    if (existingVoiceFile && DEFAULT_VOICE_FILES.has(existingVoiceFile)) {
+      delete next.voiceFile;
+    } else if (existingVoiceFile) {
+      customVoiceFile = existingVoiceFile;
+    }
+  }
+
+  const nextSteps =
+    update.steps !== undefined
+      ? update.steps
+      : update.model !== undefined
+        ? resolved.steps
+        : (next.irodori?.steps ?? null);
+
+  if (update.steps !== undefined || update.model !== undefined) {
+    const nextIrodori =
+      next.irodori && typeof next.irodori === 'object'
+        ? { ...next.irodori }
+        : {};
+    if (resolved.engine === 'irodori' && nextSteps !== null) {
+      nextIrodori.steps = nextSteps;
+    } else {
+      delete nextIrodori.steps;
+    }
+    if (Object.keys(nextIrodori).length > 0) next.irodori = nextIrodori;
+    else delete next.irodori;
+  }
+
+  if (update.device !== undefined) {
+    const dev = update.device.trim();
+    if (!dev || dev === 'auto' || dev === 'default') delete next.device;
+    else next.device = dev;
+  }
+
+  files.writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`);
+  return {
+    preset: resolved.preset,
+    model: resolved.model,
+    engine: resolved.engine,
+    steps: resolved.engine === 'irodori' ? nextSteps : null,
+    device: typeof next.device === 'string' ? next.device : null,
+    customVoiceFile,
+  };
+}
+
+/**
+ * Format the preset table for `voice.js model`.
+ *
+ * @param {VoiceConfig} config
+ * @returns {string[]}
+ */
+export function modelPresetLines(config) {
+  const active = [
+    path.basename(config.model),
+    config.engine,
+    ...(config.engine === 'irodori' &&
+    typeof config.irodori?.steps === 'number' &&
+    config.irodori.steps > 0
+      ? [`steps=${config.irodori.steps}`]
+      : []),
+    ...(config.device ? [`device=${config.device}`] : []),
+  ].join(', ');
+  const rows = Object.entries(MODEL_PRESETS)
+    .filter(([key]) => key !== 'drama')
+    .map(([key, info]) => `  ${key.padEnd(18)} ${info.summary}`);
+  return [
+    `active: ${active}`,
+    'presets (pass to `voice.js model <name>` or `voice.js on --model <name>`):',
+    ...rows,
+    '  <catalog|path>     Any `speech models` name (e.g. irodori-tts-mf:q8_0) or .gguf path',
+  ];
+}
+
 /* c8 ignore start -- CLI entry point: real processes, network, and audio; exercised by hand (plan steps 5 and 7) */
 /** @param {number} port */
 export async function engineUp(port) {
@@ -507,9 +702,95 @@ function ensureWav(inputPath, sampleRate = 44100) {
 }
 
 async function main() {
-  const [command, ...rest] = process.argv.slice(2);
-  const config = loadConfig(DIR);
+  const argv = process.argv.slice(2);
+  let [command, ...rest] = argv;
+  if (command && (command === '--model' || command.startsWith('--model='))) {
+    command = 'model';
+    rest = argv;
+  }
+  let config = loadConfig(DIR);
+  if (command === 'model') {
+    const opts = parseModelOptions(rest, { allowPositionalModel: true });
+    if (
+      opts.model === undefined &&
+      opts.device === undefined &&
+      opts.steps === undefined
+    ) {
+      console.log(modelPresetLines(config).join('\n'));
+      return 0;
+    }
+    const prev = config;
+    const applied = applyModelConfig(DIR, opts);
+    config = loadConfig(DIR);
+    const meta = [
+      applied.preset ? `${applied.preset} (${applied.model})` : applied.model,
+      applied.engine,
+      ...(applied.steps ? [`steps=${applied.steps}`] : []),
+      ...(applied.device ? [`device=${applied.device}`] : []),
+    ].join(', ');
+    console.log(`config.json updated: ${meta}`);
+    if (applied.customVoiceFile) {
+      console.log(
+        `note: keeping custom voiceFile "${applied.customVoiceFile}" — ensure its codec matches ${applied.engine} (or run voice.js import)`
+      );
+    }
+    const needsReload =
+      prev.model !== config.model ||
+      prev.engine !== config.engine ||
+      prev.device !== config.device ||
+      prev.voiceFile !== config.voiceFile;
+    if (await engineUp(config.port)) {
+      if (needsReload) {
+        stopEngine(STATE_DIR);
+        console.log(
+          await startEngine(config, {
+            up: () => engineUp(config.port),
+            spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+            writePid,
+            exists: (f) => fs.existsSync(f),
+          })
+        );
+      } else {
+        console.log(
+          `engine already running with ${path.basename(config.model)}`
+        );
+      }
+    } else {
+      console.log('engine is down: run voice.js on to start it');
+    }
+    return 0;
+  }
   if (command === 'on') {
+    const opts = parseModelOptions(rest);
+    if (
+      opts.model !== undefined ||
+      opts.device !== undefined ||
+      opts.steps !== undefined
+    ) {
+      const prev = config;
+      const applied = applyModelConfig(DIR, opts);
+      config = loadConfig(DIR);
+      const meta = [
+        applied.preset ? `${applied.preset} (${applied.model})` : applied.model,
+        applied.engine,
+        ...(applied.steps ? [`steps=${applied.steps}`] : []),
+        ...(applied.device ? [`device=${applied.device}`] : []),
+      ].join(', ');
+      console.log(`model: ${meta}`);
+      if (applied.customVoiceFile) {
+        console.log(
+          `note: keeping custom voiceFile "${applied.customVoiceFile}" — ensure its codec matches ${applied.engine} (or run voice.js import)`
+        );
+      }
+      const needsRestart =
+        prev.model !== config.model ||
+        prev.engine !== config.engine ||
+        prev.device !== config.device ||
+        prev.voiceFile !== config.voiceFile;
+      if (needsRestart && (await engineUp(config.port))) {
+        stopEngine(STATE_DIR);
+      }
+    }
     console.log(
       await startEngine(config, {
         up: () => engineUp(config.port),
@@ -695,7 +976,7 @@ async function main() {
     return 0;
   }
   console.error(
-    'usage: voice.js on | off | status | stop | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]'
+    'usage: voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]'
   );
   return 1;
 }

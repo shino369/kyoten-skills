@@ -2,12 +2,15 @@ import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import { DEFAULTS } from '../config.js';
 import {
+  applyModelConfig,
   applyVoiceConfig,
   candidateRequests,
   engineArgs,
   importArgs,
   localArgs,
+  modelPresetLines,
   parseImportArgs,
+  parseModelOptions,
   pickArgs,
   startEngine,
   statusLines,
@@ -253,13 +256,17 @@ describe('statusLines', () => {
     );
   });
 
-  test('should display the resolved engine family and optional device', () => {
+  test('should display the resolved engine family, steps, and optional device', () => {
     const lines = statusLines(
-      { ...irodoriConfig, device: 'Vulkan0' },
+      {
+        ...irodoriConfig,
+        irodori: { ...DEFAULTS.irodori, steps: 40 },
+        device: 'Vulkan0',
+      },
       { up: true, key: null, voiceFile: true }
     ).join('\n');
     expect(lines).toContain(
-      'engine: up (port 8199, irodori-tts-mf, irodori, Vulkan0)'
+      'engine: up (port 8199, irodori-tts-mf, irodori, steps=40, Vulkan0)'
     );
   });
 });
@@ -490,5 +497,123 @@ describe('applyVoiceConfig', () => {
       voice: 'myvoice',
       voiceFile: 'voices/myvoice.voice.gguf',
     });
+  });
+});
+
+describe('parseModelOptions', () => {
+  test('should parse --model, --device, and --steps in both space and equals forms', () => {
+    expect(
+      parseModelOptions([
+        '--model',
+        'irodori-tts-40',
+        '--device=Vulkan0',
+        '--steps',
+        '16',
+      ])
+    ).toEqual({ model: 'irodori-tts-40', device: 'Vulkan0', steps: 16 });
+    expect(
+      parseModelOptions(['--model=drama-3-ja', '--steps=default'])
+    ).toEqual({ model: 'drama-3-ja', device: undefined, steps: null });
+    expect(
+      parseModelOptions(['irodori-tts-mf'], { allowPositionalModel: true })
+    ).toEqual({ model: 'irodori-tts-mf', device: undefined, steps: undefined });
+  });
+
+  test('should reject unknown flags, unexpected args, empty --model, or bad --steps', () => {
+    expect(() => parseModelOptions(['--bogus'])).toThrow(/unknown option/);
+    expect(() => parseModelOptions(['extra'])).toThrow(/unexpected argument/);
+    expect(() => parseModelOptions(['--model='])).toThrow(/--model requires/);
+    expect(() => parseModelOptions(['--steps', '0'])).toThrow(
+      /positive integer/
+    );
+    expect(() => parseModelOptions(['--steps=abc'])).toThrow(
+      /positive integer/
+    );
+  });
+});
+
+describe('applyModelConfig', () => {
+  test('should switch to irodori-tts-40, preserve unrelated config, and clear built-in voiceFile', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() =>
+        JSON.stringify({
+          jev: false,
+          progress: true,
+          voiceFile: 'voices/echan.voice.gguf',
+        })
+      ),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyModelConfig(
+      '/plug',
+      { model: 'irodori-tts-40', device: 'Vulkan0' },
+      { fs: files }
+    );
+    expect(res).toEqual({
+      preset: 'irodori-tts-40',
+      model: 'irodori-tts',
+      engine: 'irodori',
+      steps: 40,
+      device: 'Vulkan0',
+      customVoiceFile: null,
+    });
+    expect(JSON.parse(written)).toEqual({
+      jev: false,
+      progress: true,
+      model: 'irodori-tts',
+      irodori: { steps: 40 },
+      device: 'Vulkan0',
+    });
+  });
+
+  test('should switch back to drama-3-ja, drop irodori.steps, clear auto device, and preserve custom voiceFile', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() =>
+        JSON.stringify({
+          model: 'irodori-tts',
+          irodori: { steps: 40 },
+          device: 'Vulkan0',
+          voiceFile: 'voices/mycustom.voice.gguf',
+        })
+      ),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyModelConfig(
+      '/plug',
+      { model: 'drama-3-ja', device: 'auto' },
+      { fs: files }
+    );
+    expect(res).toEqual({
+      preset: 'drama-3-ja',
+      model: DEFAULTS.model,
+      engine: 'drama',
+      steps: null,
+      device: null,
+      customVoiceFile: 'voices/mycustom.voice.gguf',
+    });
+    expect(JSON.parse(written)).toEqual({
+      model: DEFAULTS.model,
+      voiceFile: 'voices/mycustom.voice.gguf',
+    });
+  });
+});
+
+describe('modelPresetLines', () => {
+  test('should show active model metadata and list named presets', () => {
+    const out = modelPresetLines({
+      ...irodoriConfig,
+      irodori: { ...DEFAULTS.irodori, steps: 16 },
+    }).join('\n');
+    expect(out).toContain('active: irodori-tts-mf, irodori, steps=16');
+    expect(out).toContain('drama-3-ja');
+    expect(out).toContain('irodori-tts-40');
+    expect(out).toContain('irodori-tts-16');
+    expect(out).toContain('irodori-tts-mf');
   });
 });

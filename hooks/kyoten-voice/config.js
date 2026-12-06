@@ -67,6 +67,71 @@ const SPEECH_DEFAULT = {
 /** Default voice file when running an Irodori-TTS model (distinct codec from Drama-3). */
 export const IRODORI_DEFAULT_VOICE_FILE = 'voices/echan-irodori.voice.gguf';
 
+/** Named `--model` presets accepted on the CLI and in `config.json`. */
+export const MODEL_PRESETS = Object.freeze({
+  'drama-3-ja': {
+    model: '~/Models/drama-3-japanese/Drama-35B-A3B-Japanese-v3-Q4_K.gguf',
+    engine: /** @type {'drama'} */ ('drama'),
+    steps: /** @type {number | null} */ (null),
+    summary: 'Drama-3-Japanese Q4_K (~22 GB VRAM, most expressive)',
+  },
+  drama: {
+    model: '~/Models/drama-3-japanese/Drama-35B-A3B-Japanese-v3-Q4_K.gguf',
+    engine: /** @type {'drama'} */ ('drama'),
+    steps: /** @type {number | null} */ (null),
+    summary: 'Alias for drama-3-ja',
+  },
+  'irodori-tts-mf': {
+    model: 'irodori-tts-mf',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (null),
+    summary: 'Irodori-TTS v4.1 Small MF (4 steps, fastest, ~2 GB VRAM)',
+  },
+  'irodori-tts-16': {
+    model: 'irodori-tts',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (16),
+    summary:
+      'Irodori-TTS v4.1 Small RF (16 steps, fast/quality balance, ~2 GB VRAM)',
+  },
+  'irodori-tts-40': {
+    model: 'irodori-tts',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (40),
+    summary:
+      'Irodori-TTS v4.1 Small RF (40 steps, highest Small quality, ~2 GB VRAM)',
+  },
+  'irodori-tts-large': {
+    model: 'irodori-tts-large',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (null),
+    summary: 'Irodori-TTS v4 Large Q8_0 (~3.9 GB VRAM)',
+  },
+});
+
+/**
+ * Expand a preset name such as `irodori-tts-40` or `drama-3-ja`, or pass
+ * through a raw catalog name / `.gguf` file path.
+ *
+ * @param {string} name
+ * @returns {{ preset: string | null, model: string, engine: 'drama' | 'irodori', steps: number | null }}
+ */
+export function resolveModelPreset(name) {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error('model name must not be empty');
+  const key = trimmed.toLowerCase();
+  if (Object.hasOwn(MODEL_PRESETS, key)) {
+    const p = MODEL_PRESETS[/** @type {keyof typeof MODEL_PRESETS} */ (key)];
+    return { preset: key, model: p.model, engine: p.engine, steps: p.steps };
+  }
+  return {
+    preset: null,
+    model: trimmed,
+    engine: detectEngine(trimmed),
+    steps: null,
+  };
+}
+
 export const IRODORI_DEFAULTS = {
   /** Optional style caption passed as `instructions` (steers delivery over the voice file). Empty omits it. */
   instructions: '',
@@ -252,8 +317,22 @@ export function loadConfig(
   };
   const make = { ...DEFAULTS.make, ...(user.make ?? {}) };
   const spoken = { ...DEFAULTS.spoken, ...(user.spoken ?? {}) };
+  const rawModelInput = user.model ?? DEFAULTS.model;
+  const presetMatch = Object.hasOwn(MODEL_PRESETS, rawModelInput.toLowerCase())
+    ? MODEL_PRESETS[
+        /** @type {keyof typeof MODEL_PRESETS} */ (rawModelInput.toLowerCase())
+      ]
+    : null;
+  const rawModel = presetMatch ? presetMatch.model : rawModelInput;
+  const engine = detectEngine(
+    rawModel,
+    user.engine ?? (presetMatch ? presetMatch.engine : DEFAULTS.engine)
+  );
   const irodori = {
     ...IRODORI_DEFAULTS,
+    ...(presetMatch?.steps !== null && presetMatch?.steps !== undefined
+      ? { steps: presetMatch.steps }
+      : {}),
     ...(user.irodori ?? {}),
     tagEmoji: {
       ...IRODORI_DEFAULTS.tagEmoji,
@@ -272,8 +351,6 @@ export function loadConfig(
           };
   const speech =
     platform === 'win32' ? SPEECH_DEFAULT.win32 : SPEECH_DEFAULT.posix;
-  const rawModel = user.model ?? DEFAULTS.model;
-  const engine = detectEngine(rawModel, user.engine ?? DEFAULTS.engine);
   const defaultVoiceFile =
     engine === 'irodori' ? IRODORI_DEFAULT_VOICE_FILE : DEFAULTS.voiceFile;
   const config = {
@@ -281,6 +358,7 @@ export function loadConfig(
     speech,
     voiceFile: defaultVoiceFile,
     ...user,
+    model: rawModel,
     engine,
     irodori,
     style,

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
-import { detectEngine, loadConfig } from '../config.js';
+import { detectEngine, loadConfig, resolveModelPreset } from '../config.js';
 import {
   claimGeneration,
   isCurrentGeneration,
@@ -182,6 +182,26 @@ describe('loadConfig', () => {
     expect(detectEngine('custom.gguf', 'irodori')).toBe('irodori');
     expect(detectEngine('irodori-tts-mf', 'drama')).toBe('drama');
     expect(detectEngine('drama-3')).toBe('drama');
+
+    expect(resolveModelPreset('irodori-tts-40')).toEqual({
+      preset: 'irodori-tts-40',
+      model: 'irodori-tts',
+      engine: 'irodori',
+      steps: 40,
+    });
+    expect(resolveModelPreset('drama-3-ja').engine).toBe('drama');
+
+    const presetCfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ model: 'irodori-tts-16' })),
+      '/home/me'
+    );
+    expect(presetCfg.model).toBe('irodori-tts');
+    expect(presetCfg.engine).toBe('irodori');
+    expect(presetCfg.irodori.steps).toBe(16);
+    expect(presetCfg.voiceFile).toBe(
+      path.join('/plug', 'voices/echan-irodori.voice.gguf')
+    );
   });
 });
 

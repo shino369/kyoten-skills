@@ -505,10 +505,16 @@ _(For higher-quality RF Irodori-TTS, use `"model": "irodori-tts"` with `"irodori
 With `kyoten plugin run` (works from any directory; `pnpm plugin run kyoten-voice …` inside the workspace):
 
 ```bash
-kyoten plugin run kyoten-voice on                           # start speech serve (~24 GB VRAM/RAM)
-kyoten plugin run kyoten-voice status                       # engine state, active voice, tagger
-kyoten plugin run kyoten-voice test "おじさん、聞こえてる？"  # synthesize & play a line
-kyoten plugin run kyoten-voice off                          # stop playback + engine (frees VRAM)
+kyoten plugin run kyoten-voice on                                     # start speech serve with configured model
+kyoten plugin run kyoten-voice on --model irodori-tts-40              # switch to Irodori RF (40 steps) & start/reload
+kyoten plugin run kyoten-voice on --model irodori-tts-16              # switch to Irodori RF (16 steps) & start/reload
+kyoten plugin run kyoten-voice on --model irodori-tts-mf              # switch to Irodori MF (4 steps) & start/reload
+kyoten plugin run kyoten-voice on --model drama-3-ja                  # switch back to Drama-3-Japanese & start/reload
+kyoten plugin run kyoten-voice --model irodori-tts-40                 # update config.json (reloads if already running)
+kyoten plugin run kyoten-voice model                                  # list presets & active model
+kyoten plugin run kyoten-voice status                                 # engine state, active voice, tagger
+kyoten plugin run kyoten-voice test "おじさん、聞こえてる？"           # synthesize & play a line
+kyoten plugin run kyoten-voice off                                    # stop playback + engine (frees VRAM)
 ```
 
 Or run `voice.js` directly:
