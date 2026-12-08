@@ -230,6 +230,36 @@ Use `"blend": "ADD"` for single-parameter facial FX and prop toggles so multiple
 ]
 ```
 
+## Authoring Pitfalls (PSD2Live 3.8.4, measured)
+
+These hold for edits made through the MCP session (for example in a build hook after
+`apply_post_rig`). Verify every edit by rendering it (`view_render_poses` with
+`include_layer_ids`); several failures below are silent.
+
+- **Deformer names follow the JVM locale.** Generated deformers are named in the JVM's language
+  (`口デフォーマ`, `顔デフォーマ`, `頭部コンテナ` on a Japanese system). A recipe written on one
+  machine does not resolve on another unless you pin the locale: add
+  `-Duser.language=ja -Duser.country=JP` (or the recipe's locale) after the `java` executable in
+  the MCP command (wrap `build_p2l_mcp_cmd`).
+- **Save and reopen before keying objects generated in the same session.** Keys authored on
+  just-generated object meshes can be dropped. `project_save_as` to a scratch file, then
+  `project_open` it with `discard_unsaved: true`, then author.
+- **New `author_axis` keys do not start opaque.** After adding keys on a parameter, set
+  `opacity` explicitly on both the keys where the mesh shows (1.0) and where it hides (0.0).
+- **Adding keys for an existing parameter:** a no-op shape adds no keys. Author a tiny nudge
+  (`translate` `[0, 1e-4]`) at each value you need.
+- **At most three axes per mesh** in `.moc3` keyform grids; plan which parameters each mesh is
+  keyed on.
+- **A layout `variant` toggle parameter takes no keys on other axes.** If the parameter must
+  combine with others on one mesh (for example `ParamTongue` with the mouth axes), create it with
+  `author_axes` instead.
+- **`rig_deform`:** pivots are in the parent warp's normalised space; the first `rig_deform` on a
+  freshly seeded key can be dropped (render to confirm, then re-apply); degenerate meshes are
+  refused; `translate` units differ from the mesh bounds and from `author_axis` units. Measure
+  with a unit probe step (render the bounding box before and after), then send the real step.
+- **Clipping masks clip by geometry:** a mask mesh keyed to opacity 0 is invisible and still clips
+  the meshes `masked_by` it (`rig_edit_structure`, `action: "static"`).
+
 ## Export Targets, Losses & Validation
 
 `run-p2l` exports four targets in one session:
