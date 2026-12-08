@@ -93,3 +93,7 @@ Real-time screen recording drops frames and produces jittery physics. For cinema
    - Save 6–9 keyframe PNGs at chapter timestamps during rendering and visually inspect them for framing, clipping, and expression accuracy.
 5. **Optional lossless BGM muxing:**
    - Extract the desired slice with matching fade-in/fade-out (`afade=t=in:st=0:d=0.7,afade=t=out:st=29.0:d=1.0`, 48kHz stereo AAC 192k), then mux losslessly (`-c:v copy -c:a copy -shortest`) so video quality is untouched.
+
+## 4. Story Demo Video
+
+For a demo with voice lines, lip sync from the voice track, a pointer the eyes follow, a head pat, kinetic captions, and a BGM section aligned to the music, see [demo-video.md](demo-video.md).

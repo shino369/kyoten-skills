@@ -1,6 +1,6 @@
 ---
 name: live2d-from-image
-description: Turn a single character illustration or multi-part character sprites (such as Unity/KiriKiri extracted parts) into a rigged Live2D Cubism v5 model (.moc3, VTube Studio package, WebGL viewer, GIF, and optional 60fps showcase video) using local See-through part decomposition, native-pixel re-projection, and PSD2Live headless MCP without external generative image editing. Use whenever the user asks to turn an image, illustration, portrait, or character sprites into Live2D, .moc3, VTube Studio, PSD2Live, See-through rig, fix Live2D blink/mouth/headdress 3D parallax, upgrade a Live2D WebGL viewer with independent prop toggles, or render a deterministic Live2D showcase video.
+description: Turn a single character illustration or multi-part character sprites (such as Unity/KiriKiri extracted parts) into a rigged Live2D Cubism v5 model (.moc3, VTube Studio package, WebGL viewer, GIF, and optional 60fps showcase video) using local See-through part decomposition, native-pixel re-projection, and PSD2Live headless MCP without external generative image editing. Use whenever the user asks to turn an image, illustration, portrait, or character sprites into Live2D, .moc3, VTube Studio, PSD2Live, See-through rig, fix Live2D blink/mouth/headdress 3D parallax, polish an auto-rigged model through review rounds (layered mouth, shut mouth shapes, tongue out, eyelids, body follow, expression cross-fade ghosts), upgrade a Live2D WebGL viewer with independent prop toggles, or render a deterministic Live2D showcase or story demo video with voice lines, lip sync, captions, and BGM.
 ---
 
 # Image to Live2D (See-through + PSD2Live Headless MCP)
@@ -66,6 +66,8 @@ Read only the references relevant to the current stage:
 - Rig architecture, Case 1B sprite placement/alignment, eye tagging, 3-layer headwear & clipped cast shadows, blink-driven eye physics, XY multi-chain hair physics, and character case-study appendix: [references/rig-patterns.md](references/rig-patterns.md)
 - PSD2Live headless MCP setup (Windows/macOS/Linux), `layout.json` v1 & `post_rig.json` schemas with complete JSON examples, tag vocabulary link, strict ordering invariants, and export-loss / token-redaction rules: [references/psd2live-mcp.md](references/psd2live-mcp.md)
 - Upgraded independent-toggle `export_web` viewer, automated Playwright WebGL QA, and deterministic 60fps 120Hz-substep C2-spring video rendering with BGM muxing: [references/web-qa-and-video.md](references/web-qa-and-video.md)
+- Review rounds on a built model (what users notice, fix-the-generator loop, layered high-density mouth, shut mouth shapes as a flip book with stepped cross-fades, tongue-out clipping mask, rigid eyelid tilts, body follow, cut clean-up, in-build pixel assertions, symptom → cause → fix table): [references/polish-playbook.md](references/polish-playbook.md)
+- Story demo video (timeline file, frame capture, pointer gaze and head pat, lip sync from the voice track, kinetic captions, TTS take selection by syllable runs, BGM section and ducking): [references/demo-video.md](references/demo-video.md)
 
 ## Workflow
 
@@ -148,13 +150,18 @@ l2d validate-moc3 "<out_dir>/export_moc3" --json
      --json
    ```
 
-3. Iterate on `post_rig.json` or the part builder script until both pose sheets and live WebGL pass with zero console errors.
+3. Check transitions frame by frame, not only static poses: expression switches (the runtimes cross-fade for 0.5 s), the first 0–0.16 of `ParamMouthOpenY`, and blinks. A shape at half opacity over another reads as a ghost.
+4. Iterate on `post_rig.json` or the part builder script until both pose sheets and live WebGL pass with zero console errors. Turn each fixed defect into a pixel assertion inside the build ([references/polish-playbook.md](references/polish-playbook.md) §8).
 
 ### Step 4: Optional Showcase Video & Packaging
 
-If the user wants a showcase or 3:4 portrait demo video, follow [references/web-qa-and-video.md](references/web-qa-and-video.md) to drive `P2LPlayer` deterministically in Playwright at 60fps (with 120Hz internal physics sub-stepping and C2 critically-damped springs) and encode via `imageio-ffmpeg`.
+If the user wants a showcase or 3:4 portrait demo video, follow [references/web-qa-and-video.md](references/web-qa-and-video.md) to drive `P2LPlayer` deterministically in Playwright at 60fps (with 120Hz internal physics sub-stepping and C2 critically-damped springs) and encode via `imageio-ffmpeg`. For a story demo with voice lines, lip sync, a pointer the eyes follow, captions, and music, follow [references/demo-video.md](references/demo-video.md).
 
 Before delivering or publishing third-party `.moc3` exports, remind the user to verify artwork rights and Live2D Cubism / VTube Studio licence terms for their intended use.
+
+### Step 5: Review Rounds
+
+When the user reviews the model and asks for changes, follow [references/polish-playbook.md](references/polish-playbook.md): reproduce each point as an image, fix the generator (recipe script and build hook, never the exports), add an assertion to the build, rebuild into a new version folder, and report with before|after sheets.
 
 ## Tests
 

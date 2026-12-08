@@ -43,6 +43,7 @@ Replacing eyes with flat static expression sprites freezes eyeball gaze tracking
 - **Open-eye expressions (Flushed, Pensive, Cry, Angry, Surprised):**
   - Keep `ParamEyeExpr = 0` so the separated live `eyewhite` / `irides` / `eyelash` layers remain active with full gaze and blink.
   - Never lock `ParamEyeLOpen` / `ParamEyeROpen` inside open-eye `exp3` files.
+  - Tilt lids (angry, sad) with one rigid `rotate` per lash and rotate the sclera's top with it; non-affine `landmarks` on a lash bend it into an S-wave ([polish-playbook.md](polish-playbook.md) §5).
   - Author a custom `ParamEyeShape` axis on the `DeformEyes` deformer (e.g., `-1.0` narrowed angry, `+1.0` softened sad/cry, `+2.0` wide surprised) and combine with rigged eyebrows (`ParamBrowLY/RY`, `Angle`, `Form`).
   - For tears (`Cry`), extract only the tear drops/streams by subtracting the neutral eye sprite and add them as a dedicated `["object"]` toggle layer (`ParamCryTears`) bound to the face contour deformer.
 - **Closed-eye expressions (Smile, Gloom):**
@@ -61,7 +62,7 @@ Swapping static mouth sprites per expression causes squashing at `ParamMouthOpen
   - `ParamMouthPuckerWiden` (`+0.25` shy/flushed, `-0.45` surprised)
   - `ParamMouthShrug` (`+0.25` angry)
 - Result: identical mouth anchor position across all expressions, continuous closed-to-open lip-sync on every expression, and zero double-line artefacts.
-- _(Upgrade path for studio polish: hand-rigged models split the mouth into 3+ meshes—upper lip line, lower lip line, and clipped mouth cavity—for crisper closed-lip contours and distinct A/I/U/E/O vowel silhouettes.)_
+- _(Upgrade path for studio polish: hand-rigged models split the mouth into 3+ meshes—upper lip line, lower lip line, and clipped mouth cavity—for crisper closed-lip contours and distinct A/I/U/E/O vowel silhouettes. A worked recipe with per-expression mouth paths, shut mouth shapes, and a tongue-out mask is in [polish-playbook.md](polish-playbook.md) §2–§4.)_
 
 ## 5. 3D Headwear Parallax & Clipped Cast Shadows
 
