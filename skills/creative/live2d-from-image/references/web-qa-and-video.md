@@ -94,6 +94,11 @@ Real-time screen recording drops frames and produces jittery physics. For cinema
 5. **Optional lossless BGM muxing:**
    - Extract the desired slice with matching fade-in/fade-out (`afade=t=in:st=0:d=0.7,afade=t=out:st=29.0:d=1.0`, 48kHz stereo AAC 192k), then mux losslessly (`-c:v copy -c:a copy -shortest`) so video quality is untouched.
 
-## 4. Story Demo Video
+## 4. Demo Video Notes
 
-For a demo with voice lines, lip sync from the voice track, a pointer the eyes follow, a head pat, kinetic captions, and a BGM section aligned to the music, see [demo-video.md](demo-video.md).
+- Keep at least ~70 % of the canvas height in frame; close-ups hide the body motion.
+- Switch expressions with `expression(id)`. The runtime cross-fades for 0.5 s, so shut mouth shapes must step, not fade ([polish-playbook.md](polish-playbook.md) §3). Hold each shut mouth silent for 1–3 s so it is seen.
+- Drive lip sync from the voice-only track with the viewer's analysis (level and vowel weights), about 0.06 s ahead of the audio, and snap low openings ([polish-playbook.md](polish-playbook.md) §2).
+- Make the eyes follow a pointer: `lookAt(clamp((p.x − face.x) / 520), clamp((face.y − p.y) / 520))` with positions in rig pixels.
+- Set toggles with `setParameter` every frame. A switch parameter changes in one frame: time it on a beat, or use the cross-dissolve in §3.
+- Render a few chosen frames as stills to check timing before the full render, then check frames pulled from the final MP4.
