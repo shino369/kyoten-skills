@@ -149,12 +149,19 @@ keys. Edit the template into `parts_map.json`:
   of the first part tagged `face`, or `face_midline_x` at the top level.
 - `check: false`: the part is not in the source (an open mouth, a closed eye). It is registered and
   written, but left out of the look composite, the occluders, colour match, re-projection, and
-  every check. `reproject: false` keeps NB3's pixels on a part that is checked.
+  every check. `reproject: false` keeps NB3's pixels on a part that is checked. Set it on
+  translucent overlays such as blush: the source pixel there already holds the overlay over the
+  face, so re-projecting it into the overlay applies the overlay twice.
 - `layout: false`: the opposite. The part is in the source and covers what is under it, but is not
   written to `layout.json`. A Method A mouth needs both: the closed mouth with `layout: false` (so
   the face base under it keeps NB3's skin instead of a re-projected closed mouth), and the open
-  mouth, tagged `["mouth", "open"]`, with `check: false` and `reproject: false`.
+  mouth, tagged `["mouth", "open"]`, with `check: false` and `reproject: false`. Anything else
+  drawn on the closed-mouth layer (a dot under the nose, say) goes with it.
 - `tags` and `group` pass through to `layout.json` ([PSD2Live semantic tags](https://github.com/tsunehimatoi/psd2live/blob/master/docs/en/spec/PSD_LAYER_SPEC.md#semantic-tags)).
+  For NB3 sets: `["ear"]`, `["tail"]`, `["face", "detail"]` (blush), `["neck", "accessory"]`
+  (choker), `["hair", "back"]` (back hair, cap, twin tails), `["hair", "front"]` (bangs, side
+  locks), `["arm"]`, `["top"]`, `["bottom"]`, `["leg"]`, `["foot"]`; split bilateral layers with
+  `split: "lr"`. A bare base body has no generator tag: use a user tag such as `["body"]`.
 
 ## 4. `l2d nb3-import`
 
