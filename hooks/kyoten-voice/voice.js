@@ -17,6 +17,7 @@ import {
   MODEL_PRESETS,
   VOICE_PRESETS,
   detectEngine,
+  irodoriVersion,
   loadConfig,
   resolveModelPreset,
 } from './config.js';
@@ -259,7 +260,8 @@ export function wavFile(pcm, rate) {
 
 /**
  * The engine requests for the candidate takes: the caption designs the voice
- * (voice "none"), seeds 1 to CANDIDATES.
+ * (voice "none"), seeds 1 to CANDIDATES. Irodori-TTS v5 reads `instructions`
+ * as the way of speaking, so there the caption goes in `voice_caption`.
  *
  * @param {VoiceConfig} config
  */
@@ -271,9 +273,11 @@ export function candidateRequests(config) {
       config.irodori.steps > 0
         ? { steps: config.irodori.steps }
         : {};
+    const caption =
+      irodoriVersion(config.model) === 5 ? 'voice_caption' : 'instructions';
     return Array.from({ length: CANDIDATES }, (_, i) => ({
       input: config.make.line,
-      instructions: config.make.caption,
+      [caption]: config.make.caption,
       voice: 'none',
       seed: i + 1,
       response_format: 'pcm',

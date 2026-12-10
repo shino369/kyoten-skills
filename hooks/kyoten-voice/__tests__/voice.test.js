@@ -412,6 +412,23 @@ describe('candidateRequests', () => {
     });
     expect(candidateRequests(irodoriConfig)[0]).not.toHaveProperty('steps');
   });
+
+  test('should send the caption as voice_caption on Irodori-TTS v5', () => {
+    const out = candidateRequests({
+      ...irodoriConfig,
+      model: 'irodori-tts-v5',
+      irodori: { ...DEFAULTS.irodori, steps: 40 },
+    });
+    expect(out[0]).toEqual({
+      input: irodoriConfig.make.line,
+      voice_caption: irodoriConfig.make.caption,
+      voice: 'none',
+      seed: 1,
+      response_format: 'pcm',
+      steps: 40,
+    });
+    expect(out[0]).not.toHaveProperty('instructions');
+  });
 });
 
 describe('pickArgs', () => {
