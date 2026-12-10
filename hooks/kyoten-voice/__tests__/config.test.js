@@ -5,6 +5,7 @@ import {
   loadConfig,
   MODEL_PRESETS,
   resolveModelPreset,
+  VOICE_PRESETS,
 } from '../config.js';
 
 describe('Irodori-TTS v5 presets', () => {
@@ -63,5 +64,56 @@ describe('irodoriVersion', () => {
 
   test('should look only at the file name, not the folders above it', () => {
     expect(irodoriVersion('/data/v5/Irodori-TTS-859M-v4.1-F16.gguf')).toBe(4);
+  });
+});
+
+describe('voice presets', () => {
+  /** @param {object} user */
+  const load = (user) =>
+    loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify(user)),
+      '/home/me'
+    );
+
+  test('should keep echan on its current files for every engine', () => {
+    expect(VOICE_PRESETS.echan).toMatchObject({
+      drama: 'voices/echan.voice.gguf',
+      irodori: 'voices/echan-irodori.voice.gguf',
+    });
+    expect(load({}).voiceFile).toBe(
+      path.join('/plug', 'voices/echan.voice.gguf')
+    );
+    expect(load({ model: 'irodori-tts-mf' }).voiceFile).toBe(
+      path.join('/plug', 'voices/echan-irodori.voice.gguf')
+    );
+  });
+
+  test('should pick the echan-calm file that matches the engine', () => {
+    const drama = load({ voice: 'echan-calm' });
+    expect(drama.voice).toBe('echan-calm');
+    expect(drama.voiceFile).toBe(
+      path.join('/plug', 'voices/echan-calm.voice.gguf')
+    );
+    for (const model of ['irodori-tts-mf', 'irodori-tts-v5']) {
+      expect(load({ voice: 'echan-calm', model }).voiceFile).toBe(
+        path.join('/plug', 'voices/echan-calm-irodori.voice.gguf')
+      );
+    }
+  });
+
+  test('should let an explicit voiceFile win over the preset', () => {
+    expect(
+      load({ voice: 'echan-calm', voiceFile: '~/my.voice.gguf' }).voiceFile
+    ).toBe(path.join('/home/me', 'my.voice.gguf'));
+  });
+
+  test('should keep the per-engine default file for a voice name that is not a preset', () => {
+    expect(load({ voice: 'mine', model: 'irodori-tts-mf' }).voiceFile).toBe(
+      path.join('/plug', 'voices/echan-irodori.voice.gguf')
+    );
+    expect(load({ voice: 'toString' }).voiceFile).toBe(
+      path.join('/plug', 'voices/echan.voice.gguf')
+    );
   });
 });

@@ -67,6 +67,24 @@ const SPEECH_DEFAULT = {
 /** Default voice file when running an Irodori-TTS model (distinct codec from Drama-3). */
 export const IRODORI_DEFAULT_VOICE_FILE = 'voices/echan-irodori.voice.gguf';
 
+/**
+ * Named voices: `voice` in config.json picks the file that matches the
+ * engine's codec (Drama-3, or Irodori-TTS v4.1/v5, which share one). An
+ * explicit `voiceFile` always wins.
+ */
+export const VOICE_PRESETS = Object.freeze({
+  echan: {
+    drama: 'voices/echan.voice.gguf',
+    irodori: IRODORI_DEFAULT_VOICE_FILE,
+    summary: 'E-chan, the default voice',
+  },
+  'echan-calm': {
+    drama: 'voices/echan-calm.voice.gguf',
+    irodori: 'voices/echan-calm-irodori.voice.gguf',
+    summary: 'E-chan, calmer and lower',
+  },
+});
+
 /** Named `--model` presets accepted on the CLI and in `config.json`. */
 export const MODEL_PRESETS = Object.freeze({
   'drama-3-ja': {
@@ -395,8 +413,11 @@ export function loadConfig(
           };
   const speech =
     platform === 'win32' ? SPEECH_DEFAULT.win32 : SPEECH_DEFAULT.posix;
-  const defaultVoiceFile =
-    engine === 'irodori' ? IRODORI_DEFAULT_VOICE_FILE : DEFAULTS.voiceFile;
+  const voice = user.voice ?? DEFAULTS.voice;
+  const voicePreset = Object.hasOwn(VOICE_PRESETS, voice)
+    ? VOICE_PRESETS[/** @type {keyof typeof VOICE_PRESETS} */ (voice)]
+    : VOICE_PRESETS.echan;
+  const defaultVoiceFile = voicePreset[engine];
   const config = {
     ...DEFAULTS,
     speech,

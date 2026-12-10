@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]
+ * voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | voice [name] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]
  *
  * The engine (speech serve) runs only when the user turns it on;
  * the Stop hook never starts it. With style.tagger "local", `on` also starts
@@ -14,8 +14,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULTS,
-  IRODORI_DEFAULT_VOICE_FILE,
   MODEL_PRESETS,
+  VOICE_PRESETS,
   detectEngine,
   loadConfig,
   resolveModelPreset,
@@ -558,10 +558,76 @@ function parseStepsValue(raw) {
   return n;
 }
 
-const DEFAULT_VOICE_FILES = new Set([
-  DEFAULTS.voiceFile,
-  IRODORI_DEFAULT_VOICE_FILE,
-]);
+/** Every built-in voice file: config.json drops these when the engine or voice changes. */
+const DEFAULT_VOICE_FILES = new Set(
+  Object.values(VOICE_PRESETS).flatMap((p) => [p.drama, p.irodori])
+);
+
+/**
+ * Read `<dir>/config.json` as an object (`{}` when it does not exist).
+ *
+ * @param {string} configPath
+ * @param {Pick<typeof fs, 'readFileSync'>} files
+ * @returns {Record<string, any>}
+ */
+function readUserConfig(configPath, files) {
+  try {
+    return JSON.parse(String(files.readFileSync(configPath, 'utf8')));
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') {
+      throw error;
+    }
+    return {};
+  }
+}
+
+/**
+ * Write a voice preset name to `<dir>/config.json` (`voice.js voice <name>`),
+ * dropping a built-in `voiceFile` so loadConfig picks the preset's file for
+ * the engine. A custom `voiceFile` is kept (it still wins) and reported.
+ *
+ * @param {string} dir
+ * @param {string} name
+ * @param {{ fs?: Pick<typeof fs, 'readFileSync' | 'writeFileSync'> }} [deps]
+ * @returns {{ voice: string, customVoiceFile: string | null }}
+ */
+export function applyVoicePreset(dir, name, deps = {}) {
+  const files = deps.fs ?? fs;
+  const voice = name.trim().toLowerCase();
+  if (!Object.hasOwn(VOICE_PRESETS, voice)) {
+    throw new Error(
+      `unknown voice "${name}" (presets: ${Object.keys(VOICE_PRESETS).join(', ')}); for a voice of your own, run voice.js import or voice.js make`
+    );
+  }
+  const configPath = path.join(dir, 'config.json');
+  const next = { ...readUserConfig(configPath, files), voice };
+  const existing =
+    typeof next.voiceFile === 'string'
+      ? next.voiceFile.replaceAll('\\', '/')
+      : null;
+  let customVoiceFile = null;
+  if (existing && DEFAULT_VOICE_FILES.has(existing)) delete next.voiceFile;
+  else if (existing) customVoiceFile = existing;
+  files.writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`);
+  return { voice, customVoiceFile };
+}
+
+/**
+ * Format the voice preset list for `voice.js voice`.
+ *
+ * @param {VoiceConfig} config
+ * @returns {string[]}
+ */
+export function voicePresetLines(config) {
+  return [
+    `active: ${config.voice} (${config.engine}, ${config.voiceFile})`,
+    'presets (pass to `voice.js voice <name>`):',
+    ...Object.entries(VOICE_PRESETS).map(
+      ([key, info]) =>
+        `${key === config.voice ? '*' : ' '} ${key.padEnd(18)} ${info.summary}`
+    ),
+  ];
+}
 
 /**
  * Merge a model preset (and optional `--device` / `--steps`) into `<dir>/config.json`
@@ -583,16 +649,7 @@ const DEFAULT_VOICE_FILES = new Set([
 export function applyModelConfig(dir, update, deps = {}) {
   const files = deps.fs ?? fs;
   const configPath = path.join(dir, 'config.json');
-  /** @type {Record<string, any>} */
-  let current = {};
-  try {
-    current = JSON.parse(String(files.readFileSync(configPath, 'utf8')));
-  } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') {
-      throw error;
-    }
-  }
-
+  const current = readUserConfig(configPath, files);
   const next = { ...current };
   const resolved = resolveModelPreset(
     update.model ??
@@ -875,6 +932,39 @@ async function main() {
     }
     return 0;
   }
+  if (command === 'voice') {
+    if (rest.length === 0) {
+      console.log(voicePresetLines(config).join('\n'));
+      return 0;
+    }
+    const prev = config;
+    const applied = applyVoicePreset(DIR, rest.join(' '));
+    config = loadConfig(DIR);
+    console.log(
+      `config.json updated: voice="${applied.voice}" (${config.voiceFile})`
+    );
+    if (applied.customVoiceFile) {
+      console.log(
+        `note: your voiceFile "${applied.customVoiceFile}" still wins: remove it from config.json to use the ${applied.voice} file`
+      );
+    }
+    if (!(await engineUp(config.port))) {
+      console.log('engine is down: run voice.js on to start it');
+    } else if (
+      prev.voice !== config.voice ||
+      prev.voiceFile !== config.voiceFile
+    ) {
+      console.log(
+        await reloadEngine(config, STATE_DIR, {
+          up: () => engineUp(config.port),
+          spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+          writePid,
+          exists: (f) => fs.existsSync(f),
+        })
+      );
+    }
+    return 0;
+  }
   if (command === 'on') {
     const opts = parseModelOptions(rest);
     let reloaded = false;
@@ -1098,7 +1188,7 @@ async function main() {
     return 0;
   }
   console.error(
-    'usage: voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]'
+    'usage: voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | voice [name] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]'
   );
   return 1;
 }

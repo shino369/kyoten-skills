@@ -4,6 +4,7 @@ import { DEFAULTS } from '../config.js';
 import {
   applyModelConfig,
   applyVoiceConfig,
+  applyVoicePreset,
   candidateRequests,
   engineArgs,
   importArgs,
@@ -16,6 +17,7 @@ import {
   startEngine,
   startLocalTagger,
   statusLines,
+  voicePresetLines,
   stopEngine,
   stopSpeechEngine,
   wavFile,
@@ -636,7 +638,142 @@ describe('parseModelOptions', () => {
   });
 });
 
+describe('applyVoicePreset', () => {
+  /** @param {object | null} current */
+  const files = (current) => {
+    const fake = {
+      written: '',
+      readFileSync: vi.fn(() => {
+        if (current === null) {
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        }
+        return JSON.stringify(current);
+      }),
+      writeFileSync: vi.fn((_p, data) => {
+        fake.written = String(data);
+      }),
+    };
+    return fake;
+  };
+
+  test('should write the voice, drop a built-in voiceFile, and keep other settings', () => {
+    const fake = files({
+      jev: false,
+      model: 'irodori-tts-v5',
+      voiceFile: 'voices/echan-irodori.voice.gguf',
+    });
+    expect(applyVoicePreset('/plug', 'echan-calm', { fs: fake })).toEqual({
+      voice: 'echan-calm',
+      customVoiceFile: null,
+    });
+    expect(fake.writeFileSync.mock.calls[0][0]).toBe(
+      path.join('/plug', 'config.json')
+    );
+    expect(JSON.parse(fake.written)).toEqual({
+      jev: false,
+      model: 'irodori-tts-v5',
+      voice: 'echan-calm',
+    });
+  });
+
+  test('should drop a built-in echan-calm file when going back to echan', () => {
+    const fake = files({
+      voice: 'echan-calm',
+      voiceFile: 'voices\\echan-calm.voice.gguf',
+    });
+    applyVoicePreset('/plug', ' ECHAN ', { fs: fake });
+    expect(JSON.parse(fake.written)).toEqual({ voice: 'echan' });
+  });
+
+  test('should keep a custom voiceFile and report it, since it still wins', () => {
+    const fake = files({ voiceFile: 'voices/mine.voice.gguf' });
+    expect(applyVoicePreset('/plug', 'echan-calm', { fs: fake })).toEqual({
+      voice: 'echan-calm',
+      customVoiceFile: 'voices/mine.voice.gguf',
+    });
+    expect(JSON.parse(fake.written)).toEqual({
+      voice: 'echan-calm',
+      voiceFile: 'voices/mine.voice.gguf',
+    });
+  });
+
+  test('should create config.json when there is none', () => {
+    const fake = files(null);
+    applyVoicePreset('/plug', 'echan-calm', { fs: fake });
+    expect(JSON.parse(fake.written)).toEqual({ voice: 'echan-calm' });
+  });
+
+  test('should refuse a name that is not a preset and write nothing', () => {
+    const fake = files({});
+    expect(() => applyVoicePreset('/plug', 'mine', { fs: fake })).toThrow(
+      /unknown voice "mine".*echan, echan-calm.*voice\.js import/
+    );
+    expect(() => applyVoicePreset('/plug', 'toString', { fs: fake })).toThrow(
+      /unknown voice/
+    );
+    expect(fake.writeFileSync).not.toHaveBeenCalled();
+  });
+
+  test('should rethrow a config.json it cannot read', () => {
+    const fake = files({});
+    fake.readFileSync.mockImplementation(() => {
+      throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    });
+    expect(() => applyVoicePreset('/plug', 'echan', { fs: fake })).toThrow(
+      'denied'
+    );
+  });
+});
+
+describe('voicePresetLines', () => {
+  test('should list the presets, mark the active one, and show the file in use', () => {
+    const lines = voicePresetLines({
+      ...config,
+      voice: 'echan-calm',
+      voiceFile: '/plug/voices/echan-calm.voice.gguf',
+    });
+    expect(lines[0]).toBe(
+      'active: echan-calm (drama, /plug/voices/echan-calm.voice.gguf)'
+    );
+    expect(lines.slice(2)).toEqual([
+      expect.stringMatching(/^ {2}echan +E-chan/),
+      expect.stringMatching(/^\* echan-calm +E-chan/),
+    ]);
+  });
+
+  test('should mark nothing for a voice of your own', () => {
+    const lines = voicePresetLines({ ...config, voice: 'mine' });
+    expect(lines.some((l) => l.startsWith('* '))).toBe(false);
+  });
+});
+
 describe('applyModelConfig', () => {
+  test('should drop a built-in echan-calm voiceFile when switching engines', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() =>
+        JSON.stringify({
+          voice: 'echan-calm',
+          voiceFile: 'voices/echan-calm.voice.gguf',
+        })
+      ),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyModelConfig(
+      '/plug',
+      { model: 'irodori-tts-v5' },
+      { fs: files }
+    );
+    expect(res.customVoiceFile).toBeNull();
+    expect(JSON.parse(written)).toEqual({
+      voice: 'echan-calm',
+      model: 'irodori-tts-v5',
+      irodori: { steps: 40 },
+    });
+  });
+
   test('should switch to irodori-tts-40, preserve unrelated config, and clear built-in voiceFile', () => {
     let written = '';
     const files = {
