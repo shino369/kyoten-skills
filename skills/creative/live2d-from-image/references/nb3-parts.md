@@ -1,0 +1,219 @@
+# Case 3: Nano Banana 3 Parts → `layout.json`
+
+Nano Banana 3 (NB3, Google's image model) can split a character into rig parts and draw the areas
+other parts hide. This case turns such a parts set into the same `layout.json` that `l2d run-p2l`
+rigs. The source's own pixels go back wherever a part is visible in the source; NB3's drawing
+stays only where the source hides it.
+
+The parts can come from the Gemini app or Google Flow by hand, or from Antigravity's image
+generator. Every route uses the prompts in §2.
+
+## 1. Workflow
+
+| Step | Who / command                              | Output                                                      |
+| ---- | ------------------------------------------ | ----------------------------------------------------------- |
+| 1    | `transparent-background` skill             | `source.png` (RGBA), one per look (outfit or hair style)    |
+| 2    | agent, from §2                             | the prompt set for this character                           |
+| 3    | user (Gemini app, Flow) or Antigravity     | `nb3_raw/`: a PSD, or PNGs on any canvas size               |
+| 4    | `l2d nb3-sheet nb3_raw/ -o work/`          | `contact_sheet.png`, `parts_map.template.json`              |
+| 5    | agent edits the template                   | `parts_map.json`: names, tags, painter order, looks, splits |
+| 6    | `l2d nb3-import …`                         | `layout.json`, `parts/`, `import_report.json`, `qa/`        |
+| 7    | `l2d run-p2l --layout …`, `verify_web.mjs` | rigged model, exports, viewer with sliders                  |
+
+Expect 2–3 rounds per part in step 3. Step 6 tells you which parts to generate again.
+
+## 2. Prompt Set
+
+Send one part per request, always with the full source image (or the look's source) attached.
+Requests for several parts at once drift more. Prepend the shared rules to every prompt.
+
+**Shared rules**
+
+```text
+Keep the canvas size and aspect ratio of the input image exactly.
+Do not move, resize, rotate, or recolour anything you keep: every kept pixel stays where it is.
+Output only the requested part on a fully transparent background (no white, no checkerboard,
+no drop shadow).
+Draw the areas that other parts hide with the same line weight, colours, and shading as the
+visible areas.
+Add nothing that is not in the input: no new details, accessories, highlights, or text.
+```
+
+**Order.** Hairless base first, then hair, then the face kit, then clothes and accessories. Each
+part's prompt names what covers it, so NB3 knows what to complete.
+
+| Part                      | Prompt (after the shared rules)                                                                                                                                                  |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base body                 | Output only the bare base body for rigging: skin, neck, arms, and legs in the same pose, with no clothes, hair, or accessories. Keep it non-explicit: simple smooth shapes only. |
+| Face base                 | Output only the face and head skin with its outline. No eyes, brows, nose, mouth, blush, or hair: fill those areas with the surrounding skin tone.                               |
+| Back-hair cap             | Output only the hair at the back of the head, directly behind the face, as it looks with the front hair and side locks removed.                                                  |
+| Back hair                 | Output only the long back hair, complete where the body, arms, and front hair hide it.                                                                                           |
+| Side locks                | Output only the side locks beside the face, complete where the face and front hair hide them.                                                                                    |
+| Front hair                | Output only the front hair (bangs) exactly as drawn.                                                                                                                             |
+| Ears, tail                | Output only the `<ears / tail>`, complete where the hair or the body hides them.                                                                                                 |
+| Brows                     | Output only both eyebrows, complete where the bangs hide them.                                                                                                                   |
+| Blush                     | Output only the blush marks as drawn, with their soft edges.                                                                                                                     |
+| Nose                      | Output only the nose as drawn, with nothing around it: no skin patch or rectangle behind it.                                                                                     |
+| Clothes (front / back)    | Output only the front piece of the `<garment>`: what is in front of the body. Then, separately: only its back piece, the inside and back that show behind the neck and body.     |
+| Arm                       | Output only the character's `<right / left>` arm and hand with its sleeve, complete where the body hides it.                                                                     |
+| Legwear, shoes, accessory | Output only the `<legwear / shoes / accessory>`, complete where other parts hide it.                                                                                             |
+
+**Eye kit.** NB3 adds pupils and redraws eyelids unless told not to. Use these words as they are:
+
+| Part              | Prompt (after the shared rules)                                                                                                                                                                                                                                  |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sclera            | Output only the whites of both eyes, complete where the irises cover them. Keep the eye shape and the lid shadow exactly as drawn. Do not draw irises, pupils, lids, or lashes.                                                                                  |
+| Iris              | Output only the irises of both eyes as complete shapes, including the top that the upper eyelid hides. Keep their colours, gradient, and highlights exactly as drawn. Do not add pupils or any dark centre that is not in the input. Do not draw lids or lashes. |
+| Upper lid, lashes | Output only the upper eyelids and upper lashes of both eyes exactly as drawn. Do not change their shape, thickness, or angle.                                                                                                                                    |
+| Lower lashes      | Output only the lower lashes of both eyes exactly as drawn.                                                                                                                                                                                                      |
+
+**Mouth kit.** A Method A mouth ([rig-patterns.md](rig-patterns.md) §4) needs an open mouth:
+
+- Closed: "Output only the mouth exactly as drawn."
+- Open: "Output only this character's mouth opened about halfway, in the same position, style, and
+  line colour, with the dark inner cavity."
+- Teeth, tongue: "Output only the `<upper teeth / tongue>` of the open mouth."
+- Optional AIUEO: one open-mouth request per vowel shape.
+
+Close-up sheets (several features on a square canvas, such as 2048×2048) are fine for mouth and
+expression variants: register them with anchors (§3).
+
+## 3. `parts_map.json`
+
+`l2d nb3-sheet` writes `parts_map.template.json` with every input (`psd:<i>` bottom to top, or the
+PNG file name), its size, alpha box, and PSD visibility, plus `contact_sheet.png` with the same
+keys. Edit the template into `parts_map.json`:
+
+```json
+{
+  "format": "l2d-nb3-parts",
+  "version": 1,
+  "name": "echan",
+  "canvas": "kareshirt",
+  "looks": {
+    "kareshirt": { "source": "src/kareshirt.png", "switch_id": 0 },
+    "pop": { "source": "src/pop.png", "switch_id": 1 }
+  },
+  "look_parameter": "ParamOutfit",
+  "parts": [
+    { "input": "psd:7", "id": "body", "group": "body", "tags": ["body"] },
+    {
+      "input": "psd:3",
+      "id": "hair_back_cap",
+      "group": "head/hair",
+      "tags": ["hair", "back"],
+      "looks": ["kareshirt"]
+    },
+    { "input": "psd:19", "id": "face", "group": "head/face", "tags": ["face"] },
+    {
+      "input": "psd:24",
+      "id": "eye_white",
+      "group": "head/face",
+      "tags": ["eye", "white"],
+      "split": "lr"
+    },
+    {
+      "input": "opened_mouth.png",
+      "id": "mouth_open",
+      "group": "head/face",
+      "tags": ["mouth", "open"],
+      "register": {
+        "anchors": {
+          "part": [
+            [870, 980],
+            [1190, 980]
+          ],
+          "source": [
+            [655, 655],
+            [795, 655]
+          ]
+        }
+      },
+      "reproject": false,
+      "check": false
+    }
+  ]
+}
+```
+
+- `parts` is in painter order, back to front. `id` uses letters, digits, and `_`.
+- Look sources are paths relative to the map file. All must have the size of the `canvas` look.
+- `looks` on a part lists the looks it belongs to (default: all). A part in one look becomes a
+  `switch` variant on `look_parameter` with that look's `switch_id`; a part in two of three looks
+  is written once per look as `id@look`.
+- `register`: `"canvas"` (default, §4), `"none"` (the input is already on the layout canvas), or
+  `{"anchors": …}`: two points on the part and the same two points on the source, such as the eye
+  centres read off the contact sheet.
+- `split: "lr"` cuts a bilateral layer at the face midline into `<id>_r` (the character's right,
+  the image's left) and `<id>_l`, adding the tags `right` and `left`. The midline is the centre
+  of the first part tagged `face`, or `face_midline_x` at the top level.
+- `check: false`: the part is not in the source (an open mouth, a closed eye). It is registered and
+  written, but left out of the look composite, the occluders, colour match, re-projection, and
+  every check. `reproject: false` keeps NB3's pixels on a part that is checked.
+- `tags` and `group` pass through to `layout.json` ([PSD2Live semantic tags](https://github.com/tsunehimatoi/psd2live/blob/main/docs/en/spec/PSD_LAYER_SPEC.md#semantic-tags)).
+
+## 4. `l2d nb3-import`
+
+```bash
+l2d nb3-import "<work>/nb3_raw" "<work>/face_sheets" --map "<work>/parts_map.json" -o "<work>/layout"
+```
+
+Pass every PSD and PNG folder that holds the map's inputs; a key found in two of them is an error.
+
+1. **Registration.** NB3 returns a slightly different canvas (1504×2695 for a 1530×2720 source).
+   Each `canvas` part is stretched to the layout canvas, then refined with an OpenCV ECC affine on
+   the pixels where the part and its look source are both opaque. The refine is kept only if the
+   matching share rises by at least 0.5 points, scale stays within ±3%, rotation and shear stay
+   under 1°, and the part moves less than 2% of the canvas. A rejected part takes the median
+   accepted refine of its raw canvas size (one PSD, or PNGs of one size), unless that lowers its
+   match below the plain stretch.
+2. **Visible pixels.** Per look, a part's visible pixels are those no later checked part of that
+   look covers (alpha > 0.1).
+3. **Colour match** (`--no-color-match` to skip). A per-channel gain and offset fitted on the
+   visible pixels, applied to the whole part, so hidden areas match the re-projected ones. The gain
+   is held to 0.8–1.25; the fit is skipped under 2,000 visible pixels.
+4. **Re-projection.** The look source's pixels replace NB3's on every visible pixel, feathered only
+   towards occluders, so outlines and eyes come from the source. A part in several looks is
+   re-projected for each, the `canvas` look last.
+5. **Checks** in `import_report.json`. The import exits 1 when a look's alpha IoU against its
+   source is under `--min-look-iou` (0.98), or a visible part matches under `--min-part-match`
+   (0.80) before re-projection. Exit 2 is a bad map or input.
+
+Outputs: `layout.json`, `parts/<nn>_<id>.png` (cropped with 8 px padding), `import_report.json`,
+`qa/look_<name>.png` (source | composite | difference), and `qa/parts_sheet.png`.
+
+| Report entry                                  | Meaning and fix                                                                                                            |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `look <name>: alpha IoU … is under 0.98`      | A part is missing or misplaced. The red areas in `qa/look_<name>.png` show where: add the part, or fix its `register`.     |
+| `part <id>: … match before re-projection`     | NB3 redrew the part. Generate it again with the §2 prompt; for eyes, check the no-pupil wording.                           |
+| `registration.method: "resize"` with `reason` | The ECC refine was rejected and no group refine helped. Fine when the match is high; otherwise give the part anchors.      |
+| flag `tiny-visible`                           | Under 1% of the part is visible, so re-projection does little: review its hidden drawing in `qa/parts_sheet.png`.          |
+| flag `opaque-rect`                            | A small, almost fully opaque box, such as a nose on a skin patch. Generate it again with "nothing around it".              |
+| flag `unused-input: <key>`                    | An input no part maps. Map it or ignore it.                                                                                |
+| warning `… crosses the face midline`          | `split: "lr"` cut one connected piece in two (a fringe across the face). Remove the split or use a separate part per side. |
+
+Re-projection copies whatever the source shows. If a part is missing from the map (ears, say),
+its source pixels land on the part below it; the IoU check catches this.
+
+## 5. Looks in the Viewer
+
+Every look needs its own source (step 1), at the size of the `canvas` look. If Flow shifted the
+character between looks, the shared parts fail the IoU check on that look: register that look's
+source to the canvas look first.
+
+Show the looks in the viewer as an exclusive toggle row on `look_parameter`
+([web-qa-and-video.md](web-qa-and-video.md) §1):
+
+```json
+"toggles": [
+  { "id": "look_pop", "label": "Pop", "parameter": "ParamOutfit", "on_value": 1, "off_value": 0, "exclusive_group": "look" }
+]
+```
+
+## 6. Credits, Data, and Rights
+
+- The approach was inspired by [liven](https://github.com/nakatsuka-k/liven) (MIT),
+  [nano-live2d-studio](https://github.com/Return7-T/nano-live2d-studio) (MIT), and Keshin2D
+  Unlimited's partsgen (MIT). The prompt wording here is our own. LangCore (AGPL-3.0) is not used.
+- The artwork is uploaded to Google, and NB3 outputs carry a SynthID watermark. Ask the user before
+  uploading, and make sure they hold the rights to the artwork.
