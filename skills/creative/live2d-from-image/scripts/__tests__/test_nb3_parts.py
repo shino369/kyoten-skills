@@ -763,3 +763,367 @@ def test_should_explain_how_to_get_opencv_when_it_is_missing(monkeypatch):
 
     with pytest.raises(ValueError, match="opencv-python-headless"):
         nb.warp_rgba(_rgba(2, 2), np.eye(2, 3), (2, 2))
+
+
+# ----------------------------------------------------------------------------- import (design §5)
+
+W, H = 120, 160
+BODY = (20, 30, 100, 150)
+HAIR = (30, 10, 90, 70)
+HAIR_RGB = (90, 60, 200)
+
+
+def _paint(arr: np.ndarray, box, rgb=None, texture: np.ndarray | None = None) -> np.ndarray:
+    x0, y0, x1, y1 = box
+    if texture is not None:
+        arr[y0:y1, x0:x1, :3] = texture[y0:y1, x0:x1, :3]
+    else:
+        arr[y0:y1, x0:x1, :3] = rgb
+    arr[y0:y1, x0:x1, 3] = 255
+    return arr
+
+
+def _scene(tmp_path: Path, parts: list[dict], looks: dict[str, np.ndarray], canvas: str = "a", **extra) -> dict:
+    """Write look sources and a parts map; return the loaded parts map."""
+    spec = {}
+    for i, (name, arr) in enumerate(looks.items()):
+        _save(tmp_path / "src" / f"{name}.png", arr)
+        spec[name] = {"source": f"src/{name}.png", "switch_id": i}
+    data = {"format": "l2d-nb3-parts", "version": 1, "name": "hero", "canvas": canvas, "looks": spec,
+            "parts": parts, **extra}
+    return nb.load_parts_map(_write_map(tmp_path, data))
+
+
+def _body_hair_scene(tmp_path: Path, *, hair_raw: np.ndarray | None = None, with_hair: bool = True):
+    tex = _texture(W, H)
+    source = _paint(_paint(np.zeros((H, W, 4), np.uint8), BODY, texture=tex), HAIR, HAIR_RGB)
+    drift = np.zeros((H, W, 4), np.uint8)
+    drifted = tex.copy()
+    drifted[..., :3] = np.round((tex[..., :3].astype(np.float64) + 12) / 1.1).astype(np.uint8)
+    body_raw = _paint(drift, BODY, texture=drifted)  # NB3 colour drift: source = 1.1 * raw - 12
+    hair = hair_raw if hair_raw is not None else _paint(np.zeros((H, W, 4), np.uint8), HAIR, HAIR_RGB)
+    parts = [{"input": "body.png", "id": "body", "group": "body", "tags": ["body"], "register": "none"}]
+    if with_hair:
+        parts.append({"input": "hair.png", "id": "hair", "group": "head/hair", "tags": ["hair"], "register": "none"})
+    pm = _scene(tmp_path, parts, {"a": source})
+    inputs = [nb.RawInput("body.png", "body", body_raw, True), nb.RawInput("hair.png", "hair", hair, True)]
+    return pm, inputs, source
+
+
+def test_layer_variants_should_follow_the_looks_rule():
+    pm = {"looks": {"a": {"switch_id": 0}, "b": {"switch_id": 1}, "c": {"switch_id": 4}}, "look_parameter": "ParamLook"}
+
+    def variants(looks):
+        return nb.layer_variants(pm, {"looks": looks})
+
+    assert variants(None) == [("", None)]
+    assert variants(["c", "a", "b"]) == [("", None)]
+    assert variants(["b"]) == [("", {"type": "switch", "parameter": "ParamLook", "switch_id": 1})]
+    assert variants(["c", "a"]) == [
+        ("@a", {"type": "switch", "parameter": "ParamLook", "switch_id": 0}),
+        ("@c", {"type": "switch", "parameter": "ParamLook", "switch_id": 4}),
+    ]
+
+
+def test_fit_colour_should_recover_gain_and_offset():
+    part = _texture(80, 60)[..., :3].reshape(-1, 3).astype(np.float64)
+    source = part * np.array([1.1, 0.9, 1.0]) + np.array([-12.0, 8.0, 3.0])
+
+    gain, offset = nb.fit_colour(part, source)
+
+    np.testing.assert_allclose(gain, [1.1, 0.9, 1.0], atol=1e-6)
+    np.testing.assert_allclose(offset, [-12.0, 8.0, 3.0], atol=1e-4)
+
+
+def test_fit_colour_should_shift_a_flat_channel_without_a_gain():
+    part = np.full((100, 3), 50.0)
+    source = np.full((100, 3), 70.0)
+
+    gain, offset = nb.fit_colour(part, source)
+
+    np.testing.assert_allclose(gain, [1, 1, 1])
+    np.testing.assert_allclose(offset, [20, 20, 20])
+
+
+def test_fit_colour_should_clamp_a_gain_that_is_not_colour_drift():
+    part = _texture(80, 60)[..., :3].reshape(-1, 3).astype(np.float64)
+    source = part * np.array([0.4, 2.0, 1.0]) + 30.0  # dark, narrow parts: outliers drag the gain
+
+    gain, offset = nb.fit_colour(part, source)
+
+    np.testing.assert_allclose(gain, [0.8, 1.25, 1.0], atol=1e-6)
+    np.testing.assert_allclose(gain * part.mean(axis=0) + offset, source.mean(axis=0))
+
+
+def test_import_should_colour_match_reproject_and_write_the_layout(tmp_path):
+    pm, inputs, source = _body_hair_scene(tmp_path)
+    out = tmp_path / "out"
+
+    report = nb.import_parts(pm, inputs, out)
+
+    assert report["ok"] is True and report["failures"] == []
+    assert report["looks"]["a"]["iou"] == pytest.approx(1.0)
+    body = report["parts"]["body"]
+    assert body["registration"]["method"] == "none"
+    assert body["colour"]["applied"] is True and body["colour"]["pixels"] == 7200
+    assert body["colour"]["gain"] == pytest.approx([1.1] * 3, abs=0.01)
+    assert body["visible_fraction"] == pytest.approx(7200 / 9600)
+    assert body["match_before"] > 0.99 and body["match_after"] == pytest.approx(1.0)
+    assert body["flags"] == [] and body["layers"] == ["body"]
+    layout = json.loads((out / "layout.json").read_text(encoding="utf-8"))
+    assert layout["format"] == "psd2live-layout" and layout["canvas"] == {"width": W, "height": H}
+    assert layout["groups"] == [
+        {"path": "body", "visible": True, "opacity": 1.0},
+        {"path": "head/hair", "visible": True, "opacity": 1.0},
+    ]
+    first = layout["layers"][0]
+    assert first["id"] == "body" and first["tags"] == ["body"] and first["group"] == "body"
+    assert first["rect"] == {"left": 12.0, "top": 22.0, "width": 96.0, "height": 136.0}
+    assert first["image"] == {"path": "parts/00_body.png", "width": 96, "height": 136}
+    assert "variant" not in first
+    body_png = np.array(Image.open(out / "parts" / "00_body.png"))
+    visible_px = body_png[140 - 22, 50 - 12]  # canvas (50, 140): visible body
+    assert tuple(visible_px) == tuple(source[140, 50])
+    hidden_px = body_png[50 - 22, 50 - 12].astype(int)  # canvas (50, 50): under the hair, colour-matched NB3
+    assert np.abs(hidden_px[:3] - _texture(W, H)[50, 50, :3].astype(int)).max() <= 2  # the body, not the hair
+    saved = json.loads((out / "import_report.json").read_text(encoding="utf-8"))
+    assert saved["parts"]["hair"]["layers"] == ["hair"]
+    for name in ("look_a.png", "parts_sheet.png"):
+        assert (out / "qa" / name).is_file()
+
+
+def test_import_should_keep_raw_colours_without_colour_match(tmp_path):
+    pm, inputs, _ = _body_hair_scene(tmp_path)
+
+    report = nb.import_parts(pm, inputs, tmp_path / "out", color_match=False)
+
+    assert report["parts"]["body"]["colour"] == {"applied": False, "reason": "off"}
+
+
+def test_import_should_fail_when_a_part_is_missing_from_a_look(tmp_path):
+    pm, inputs, _ = _body_hair_scene(tmp_path, with_hair=False)
+
+    report = nb.import_parts(pm, inputs, tmp_path / "out")
+
+    assert report["ok"] is False
+    assert report["looks"]["a"]["iou"] == pytest.approx(9600 / 10800)
+    assert any("look a" in f and "IoU" in f for f in report["failures"])
+    assert report["unused_inputs"] == ["hair.png"]
+
+
+def test_import_should_fail_a_redrawn_part_and_honour_the_thresholds(tmp_path):
+    redrawn = np.zeros((H, W, 4), np.uint8)
+    redrawn = _paint(redrawn, HAIR, texture=_texture(W, H)[::-1].copy())
+    pm, inputs, _ = _body_hair_scene(tmp_path, hair_raw=redrawn)
+
+    strict = nb.import_parts(pm, inputs, tmp_path / "out")
+    loose = nb.import_parts(pm, inputs, tmp_path / "out2", min_part_match=0.0, min_look_iou=0.5)
+
+    assert strict["ok"] is False
+    assert strict["parts"]["hair"]["match_before"] < 0.8
+    assert any("part hair" in f and "generate it again" in f for f in strict["failures"])
+    assert strict["parts"]["hair"]["match_after"] > 0.95
+    assert loose["ok"] is True and loose["thresholds"] == {"min_look_iou": 0.5, "min_part_match": 0.0}
+
+
+def test_import_should_flag_opaque_rects_tiny_visible_parts_and_unused_inputs(tmp_path):
+    tex = _texture(W, H)
+    source = _paint(np.zeros((H, W, 4), np.uint8), BODY, texture=tex)
+    source = _paint(source, (50, 100, 56, 106), (250, 200, 190))
+    back = _paint(np.zeros((H, W, 4), np.uint8), (22, 32, 98, 148), (10, 10, 10))
+    body = _paint(np.zeros((H, W, 4), np.uint8), BODY, texture=tex)
+    nose = _paint(np.zeros((H, W, 4), np.uint8), (50, 100, 56, 106), (250, 200, 190))
+    parts = [
+        {"input": "back.png", "id": "hair_back", "register": "none"},
+        {"input": "body.png", "id": "body", "register": "none"},
+        {"input": "nose.png", "id": "nose", "register": "none"},
+    ]
+    pm = _scene(tmp_path, parts, {"a": source})
+    inputs = [
+        nb.RawInput("back.png", "back", back, True),
+        nb.RawInput("body.png", "body", body, True),
+        nb.RawInput("nose.png", "nose", nose, True),
+        nb.RawInput("spare.png", "spare", nose, True),
+    ]
+
+    report = nb.import_parts(pm, inputs, tmp_path / "out")
+
+    assert report["parts"]["hair_back"]["flags"] == ["tiny-visible"]
+    assert report["parts"]["hair_back"]["colour"] == {"applied": False, "reason": "0 visible pixels < 2000"}
+    assert report["parts"]["nose"]["flags"] == ["opaque-rect"]
+    assert report["parts"]["body"]["flags"] == []
+    assert report["flags"] == ["unused-input: spare.png"]
+    assert report["ok"] is True  # flags are warnings; the hidden back hair is not checked for match
+
+
+def test_import_should_write_looks_as_switch_variants_and_reproject_per_look(tmp_path):
+    upper, lower = (20, 30, 100, 90), (20, 90, 100, 150)
+    top_rgb, grey_a, grey_b = (200, 40, 40), (100, 100, 100), (140, 140, 140)
+    src_a = _paint(_paint(np.zeros((H, W, 4), np.uint8), BODY, grey_a), upper, top_rgb)
+    src_b = _paint(_paint(np.zeros((H, W, 4), np.uint8), BODY, grey_b), lower, top_rgb)
+    looks = {"a": src_a, "b": src_b, "c": src_b.copy()}
+    parts = [
+        {"input": "body.png", "id": "body", "register": "none"},
+        {"input": "top_a.png", "id": "top", "looks": ["a"], "register": "none"},
+        {"input": "top_bc.png", "id": "skirt", "looks": ["c", "b"], "register": "none"},
+    ]
+    pm = _scene(tmp_path, parts, looks, look_parameter="ParamLook")
+    inputs = [
+        nb.RawInput("body.png", "body", _paint(np.zeros((H, W, 4), np.uint8), BODY, (110, 110, 110)), True),
+        nb.RawInput("top_a.png", "t", _paint(np.zeros((H, W, 4), np.uint8), upper, top_rgb), True),
+        nb.RawInput("top_bc.png", "s", _paint(np.zeros((H, W, 4), np.uint8), lower, top_rgb), True),
+    ]
+    out = tmp_path / "out"
+
+    report = nb.import_parts(pm, inputs, out, color_match=False)
+
+    assert report["ok"] is True
+    assert set(report["looks"]) == {"a", "b", "c"}
+    layout = json.loads((out / "layout.json").read_text(encoding="utf-8"))
+    ids = [(lay["id"], lay.get("variant")) for lay in layout["layers"]]
+    assert ids == [
+        ("body", None),
+        ("top", {"type": "switch", "parameter": "ParamLook", "switch_id": 0}),
+        ("skirt@b", {"type": "switch", "parameter": "ParamLook", "switch_id": 1}),
+        ("skirt@c", {"type": "switch", "parameter": "ParamLook", "switch_id": 2}),
+    ]
+    assert report["parts"]["skirt"]["layers"] == ["skirt@b", "skirt@c"]
+    assert "group" not in layout["layers"][0] and "tags" not in layout["layers"][0]
+    body = np.array(Image.open(out / layout["layers"][0]["image"]["path"]))
+    left, top = int(layout["layers"][0]["rect"]["left"]), int(layout["layers"][0]["rect"]["top"])
+    assert tuple(body[40 - top, 60 - left, :3]) == grey_b  # visible only in b and c
+    assert tuple(body[130 - top, 60 - left, :3]) == grey_a  # visible only in a
+
+
+def test_import_should_leave_unchecked_parts_out_of_composite_and_occluders(tmp_path):
+    pm, inputs, source = _body_hair_scene(tmp_path)
+    mouth = _paint(np.zeros((H, W, 4), np.uint8), (40, 100, 80, 130), (255, 0, 0))
+    data = json.loads((tmp_path / "parts_map.json").read_text(encoding="utf-8"))
+    data["parts"].append({"input": "mouth.png", "id": "mouth_open", "register": "none", "reproject": False,
+                          "check": False})
+    pm = nb.load_parts_map(_write_map(tmp_path, data))
+    inputs.append(nb.RawInput("mouth.png", "mouth", mouth, True))
+
+    report = nb.import_parts(pm, inputs, tmp_path / "out")
+
+    mouth_rep = report["parts"]["mouth_open"]
+    assert mouth_rep["visible_fraction"] is None and mouth_rep["match_before"] is None
+    assert mouth_rep["colour"] == {"applied": False, "reason": "check is off"}
+    assert report["parts"]["body"]["visible_fraction"] == pytest.approx(7200 / 9600)
+    assert report["looks"]["a"]["iou"] == pytest.approx(1.0) and report["ok"] is True
+    saved = np.array(Image.open(tmp_path / "out" / "parts" / "02_mouth_open.png"))
+    assert tuple(saved[8, 8, :3]) == (255, 0, 0)
+
+
+def test_import_should_keep_nb3_pixels_on_parts_with_reproject_off(tmp_path):
+    pm, inputs, _ = _body_hair_scene(tmp_path)
+    data = json.loads((tmp_path / "parts_map.json").read_text(encoding="utf-8"))
+    data["parts"][0]["reproject"] = False
+    pm = nb.load_parts_map(_write_map(tmp_path, data))
+    shifted = inputs[0].image.copy()
+    shifted[..., :3] = np.clip(shifted[..., :3].astype(int) + 40, 0, 255).astype(np.uint8)
+    inputs[0] = nb.RawInput("body.png", "body", shifted, True)
+
+    report = nb.import_parts(pm, inputs, tmp_path / "out", color_match=False)
+
+    body = report["parts"]["body"]
+    assert body["match_after"] == body["match_before"] < 0.9
+
+
+def _split_scene(tmp_path: Path, eye_boxes, *, midline=None, with_face=True):
+    source = _paint(np.zeros((H, W, 4), np.uint8), (30, 20, 90, 80), (230, 200, 180))
+    eye = np.zeros((H, W, 4), np.uint8)
+    for box in eye_boxes:
+        source = _paint(source, box, (40, 40, 160))
+        eye = _paint(eye, box, (40, 40, 160))
+    parts = [{"input": "eye.png", "id": "eye_white", "tags": ["eye", "white"], "split": "lr", "register": "none"}]
+    inputs = [nb.RawInput("eye.png", "eye", eye, True)]
+    if with_face:
+        parts.insert(0, {"input": "face.png", "id": "face", "tags": ["face"], "register": "none"})
+        face = _paint(np.zeros((H, W, 4), np.uint8), (30, 20, 90, 80), (230, 200, 180))
+        inputs.append(nb.RawInput("face.png", "face", face, True))
+    extra = {} if midline is None else {"face_midline_x": midline}
+    return _scene(tmp_path, parts, {"a": source}, **extra), inputs
+
+
+def test_import_should_split_bilateral_parts_at_the_face_midline(tmp_path):
+    pm, inputs = _split_scene(tmp_path, [(40, 40, 50, 50), (70, 40, 80, 50)])
+    out = tmp_path / "out"
+
+    report = nb.import_parts(pm, inputs, out)
+
+    assert report["parts"]["eye_white"]["layers"] == ["eye_white_r", "eye_white_l"]
+    assert report["warnings"] == []
+    layers = {lay["id"]: lay for lay in json.loads((out / "layout.json").read_text(encoding="utf-8"))["layers"]}
+    assert layers["eye_white_r"]["tags"] == ["eye", "white", "right"]
+    assert layers["eye_white_l"]["tags"] == ["eye", "white", "left"]
+    assert layers["eye_white_r"]["rect"]["left"] == 32.0 and layers["eye_white_l"]["rect"]["left"] == 62.0
+    assert report["midline_x"] == pytest.approx(59.5)
+
+
+def test_import_should_warn_when_a_piece_crosses_the_midline(tmp_path):
+    pm, inputs = _split_scene(tmp_path, [(50, 40, 70, 50)], midline=60, with_face=False)
+
+    report = nb.import_parts(pm, inputs, tmp_path / "out")
+
+    assert report["midline_x"] == 60.0
+    assert report["parts"]["eye_white"]["layers"] == ["eye_white_r", "eye_white_l"]
+    assert report["warnings"] == ["eye_white: 1 piece crosses the face midline x=60.0 and is cut in two"]
+
+
+def test_import_should_drop_an_empty_half_of_a_split(tmp_path):
+    pm, inputs = _split_scene(tmp_path, [(40, 40, 50, 50)], midline=60, with_face=False)
+
+    report = nb.import_parts(pm, inputs, tmp_path / "out")
+
+    assert report["parts"]["eye_white"]["layers"] == ["eye_white_r"]
+
+
+def test_import_should_need_a_midline_for_a_split(tmp_path):
+    pm, inputs = _split_scene(tmp_path, [(40, 40, 50, 50)], with_face=False)
+
+    with pytest.raises(ValueError, match="face_midline_x"):
+        nb.import_parts(pm, inputs, tmp_path / "out")
+
+
+def test_import_should_reject_a_part_that_lands_off_the_canvas(tmp_path):
+    pm, inputs, _ = _body_hair_scene(tmp_path)
+    data = json.loads((tmp_path / "parts_map.json").read_text(encoding="utf-8"))
+    data["parts"][1]["register"] = {"anchors": {"part": [[0, 0], [10, 0]], "source": [[500, 500], [510, 500]]}}
+    pm = nb.load_parts_map(_write_map(tmp_path, data))
+
+    with pytest.raises(ValueError, match="hair.*empty"):
+        nb.import_parts(pm, inputs, tmp_path / "out")
+
+
+def test_cli_nb3_import_should_write_outputs_and_exit_by_the_checks(tmp_path, capsys):
+    pm, inputs, _ = _body_hair_scene(tmp_path)
+    raw = tmp_path / "raw"
+    for i in inputs:
+        _save(raw / i.key, i.image)
+    faces = tmp_path / "faces"
+    _save(faces / "spare.png", _rgba(W, H, (0, 0, 4, 4)))
+    out = tmp_path / "out"
+
+    code = lp.main(["nb3-import", str(raw), str(faces), "--map", str(tmp_path / "parts_map.json"), "-o", str(out)])
+
+    assert code == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["ok"] is True and summary["layers"] == 2 and summary["looks"] == {"a": 1.0}
+    assert summary["flags"] == ["unused-input: spare.png"] and summary["report"] == str(out / "import_report.json")
+    strict = lp.main(["nb3-import", str(raw), "--map", str(tmp_path / "parts_map.json"), "-o", str(out),
+                      "--min-look-iou", "1.01", "--no-color-match"])
+    assert strict == 1
+    assert "FAIL" in capsys.readouterr().err
+
+
+def test_cli_nb3_import_should_reject_duplicate_input_keys(tmp_path, capsys):
+    pm, inputs, _ = _body_hair_scene(tmp_path)
+    for folder in ("r1", "r2"):
+        _save(tmp_path / folder / "body.png", inputs[0].image)
+
+    code = lp.main(["nb3-import", str(tmp_path / "r1"), str(tmp_path / "r2"), "--map",
+                    str(tmp_path / "parts_map.json"), "-o", str(tmp_path / "out")])
+
+    assert code == 2
+    assert "body.png" in capsys.readouterr().err

@@ -3,6 +3,8 @@
 Subcommands, reached through ``live2d_pipeline.py`` (the ``l2d`` helper in SKILL.md):
   nb3-sheet   List the parts in a PSD or a folder of PNGs, render a labelled contact sheet, and
               write a ``parts_map.template.json`` for the agent to fill in.
+  nb3-import  Register the parts onto the look sources, colour-match and re-project them, check
+              them, and write ``layout.json``, ``parts/``, ``import_report.json`` and ``qa/``.
 
 The parts map (format ``l2d-nb3-parts``, version 1) names each part, sets its painter order,
 the looks (outfits or hair styles) it belongs to, and how it is registered onto the source.
@@ -15,12 +17,14 @@ import importlib
 import json
 import math
 import re
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 import numpy as np
 from PIL import Image, ImageDraw
+from scipy import ndimage
 
 import live2d_pipeline as lp
 
@@ -42,6 +46,21 @@ REFINE_MAX_ANGLE_DEG = 1.0
 REFINE_MAX_SHIFT = 0.02  # of the canvas width / height
 AREA_PREFILTER_BELOW = 0.75  # pre-shrink with INTER_AREA when a warp scales below this
 _EPS = 1e-9
+
+# Import (design §5).
+VISIBLE_ALPHA = 25  # alpha > 0.1: a pixel a later part covers, or a visible pixel
+IOU_ALPHA = 127
+COLOUR_MIN_PIXELS = 2000
+COLOUR_GAIN_RANGE = (0.8, 1.25)  # NB3 drift is 6-9/255 MAE; far gains come from outliers on narrow colours
+CROP_PAD = 8
+MIN_LOOK_IOU = 0.98
+MIN_PART_MATCH = 0.80
+TINY_VISIBLE = 0.01
+OPAQUE_RECT_FILL = 0.95
+OPAQUE_RECT_MAX_AREA = 0.02
+REPROJECT_DILATE = 3
+REPROJECT_FEATHER = 1.5
+QA_PANEL_H = 1000
 
 _TOP_KEYS = {"format", "version", "name", "canvas", "looks", "look_parameter", "face_midline_x", "parts", "inputs"}
 _LOOK_KEYS = {"source", "switch_id"}
@@ -553,6 +572,393 @@ def register_parts(
     return regs
 
 
+# ----------------------------------------------------------------------------- import (design §5)
+#
+# Each part is warped onto the layout canvas and kept as an RGBA crop. Per look, a part's
+# occluder is everything later parts of that look cover; its visible pixels are the rest.
+# Parts with ``check: false`` (such as an open mouth the source does not show) are not in the
+# source, so they are left out of the look composites, the occluders, and every check.
+
+
+@dataclass
+class Placed:
+    """One part on the layout canvas: an RGBA crop at ``box`` (x0, y0, x1, y1)."""
+
+    part: dict[str, Any]
+    looks: list[str]
+    box: tuple[int, int, int, int]
+    image: np.ndarray
+    occluders: dict[str, np.ndarray] = field(default_factory=dict)
+
+    def visible(self, look: str) -> np.ndarray:
+        return (self.image[..., 3] > VISIBLE_ALPHA) & ~self.occluders[look]
+
+    def source_crop(self, source: np.ndarray) -> np.ndarray:
+        x0, y0, x1, y1 = self.box
+        return source[y0:y1, x0:x1]
+
+
+def _r6(v: float | None) -> float | None:
+    return None if v is None else round(float(v), 6)
+
+
+def part_looks(pm: dict[str, Any], part: dict[str, Any]) -> list[str]:
+    """The looks a part belongs to, in the parts map's look order."""
+    return [name for name in pm["looks"] if part["looks"] is None or name in part["looks"]]
+
+
+def layer_variants(pm: dict[str, Any], part: dict[str, Any]) -> list[tuple[str, dict[str, Any] | None]]:
+    """(id suffix, variant) per layer: none for every look, one switch for one look, ``@look`` per look."""
+    looks = part_looks(pm, part)
+    if len(looks) == len(pm["looks"]):
+        return [("", None)]
+
+    def switch(name: str) -> dict[str, Any]:
+        return {"type": "switch", "parameter": pm["look_parameter"], "switch_id": pm["looks"][name]["switch_id"]}
+
+    if len(looks) == 1:
+        return [("", switch(looks[0]))]
+    return [(f"@{name}", switch(name)) for name in looks]
+
+
+def fit_colour(part: np.ndarray, source: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per-channel least-squares gain and offset with ``source ≈ gain * part + offset`` (N x 3 inputs).
+
+    The gain is clamped to COLOUR_GAIN_RANGE; the offset then keeps the means equal.
+    """
+    p, s = np.asarray(part, np.float64), np.asarray(source, np.float64)
+    p_mean, s_mean = p.mean(axis=0), s.mean(axis=0)
+    var = ((p - p_mean) ** 2).mean(axis=0)
+    cov = ((p - p_mean) * (s - s_mean)).mean(axis=0)
+    flat = var <= 1e-6
+    gain = np.clip(np.where(flat, 1.0, cov / np.where(flat, 1.0, var)), *COLOUR_GAIN_RANGE)
+    return gain, s_mean - gain * p_mean
+
+
+def alpha_iou(a: np.ndarray, b: np.ndarray) -> float:
+    """IoU of the two RGBA images' alpha masks (alpha > 0.5)."""
+    ma, mb = a[..., 3] > IOU_ALPHA, b[..., 3] > IOU_ALPHA
+    union = int((ma | mb).sum())
+    return 1.0 if union == 0 else int((ma & mb).sum()) / union
+
+
+def _crop_box(alpha: np.ndarray, limit: tuple[int, int]) -> tuple[int, int, int, int] | None:
+    """Alpha bounding box (alpha > 0), padded by CROP_PAD and clipped to ``limit`` (w, h)."""
+    ys, xs = np.nonzero(alpha > 0)
+    if len(xs) == 0:
+        return None
+    return (
+        max(0, int(xs.min()) - CROP_PAD),
+        max(0, int(ys.min()) - CROP_PAD),
+        min(limit[0], int(xs.max()) + 1 + CROP_PAD),
+        min(limit[1], int(ys.max()) + 1 + CROP_PAD),
+    )
+
+
+def _load_rgba(path: Path) -> np.ndarray:
+    with Image.open(path) as img:
+        return np.array(img.convert("RGBA"))
+
+
+def read_inputs(paths: list[Path]) -> list[RawInput]:
+    """Raw inputs from several PSD files and PNG folders; a key may appear only once."""
+    out: list[RawInput] = []
+    seen: set[str] = set()
+    for path in paths:
+        for item in list_raw_inputs(path):
+            if item.key in seen:
+                raise ValueError(f"input {item.key!r} appears in more than one raw path")
+            seen.add(item.key)
+            out.append(item)
+    return out
+
+
+def place_parts(
+    pm: dict[str, Any], mapping: dict[str, RawInput], regs: dict[str, Registration]
+) -> list[Placed]:
+    """Warp every part onto the canvas with its registration, cropped to its alpha box."""
+    canvas = tuple(pm["canvas_size"])
+    placed: list[Placed] = []
+    for part in pm["parts"]:
+        raw, reg = mapping[part["id"]], regs[part["id"]]
+        full = raw.image if reg.method == "none" else warp_rgba(raw.image, reg.matrix, canvas)
+        box = _crop_box(full[..., 3], canvas)
+        if box is None:
+            raise ValueError(f"part {part['id']!r} is empty after registration: check its input and register")
+        x0, y0, x1, y1 = box
+        placed.append(Placed(part, part_looks(pm, part), box, full[y0:y1, x0:x1].copy()))
+    return placed
+
+
+def _fill_occluders(pm: dict[str, Any], placed: list[Placed]) -> None:
+    w, h = pm["canvas_size"]
+    for look in pm["looks"]:
+        covered = np.zeros((h, w), bool)
+        for p in reversed(placed):
+            if look not in p.looks or not p.part["check"]:
+                continue
+            x0, y0, x1, y1 = p.box
+            p.occluders[look] = covered[y0:y1, x0:x1].copy()
+            covered[y0:y1, x0:x1] |= p.image[..., 3] > VISIBLE_ALPHA
+
+
+def _visible_match(p: Placed, look: str, source: np.ndarray) -> float | None:
+    src = p.source_crop(source)
+    both = p.visible(look) & (p.image[..., 3] > ALPHA_OPAQUE) & (src[..., 3] > ALPHA_OPAQUE)
+    if not both.any():
+        return None
+    diff = np.abs(p.image[..., :3].astype(np.int16) - src[..., :3].astype(np.int16)).mean(axis=-1)
+    return float((diff[both] < MATCH_TOL).mean())
+
+
+def _colour_match(p: Placed, sources: dict[str, np.ndarray], enabled: bool) -> dict[str, Any]:
+    if not p.part["check"]:
+        return {"applied": False, "reason": "check is off"}
+    if not enabled:
+        return {"applied": False, "reason": "off"}
+    part_px, src_px = [], []
+    for look in p.looks:
+        src = p.source_crop(sources[look])
+        m = p.visible(look) & (p.image[..., 3] > ALPHA_OPAQUE) & (src[..., 3] > ALPHA_OPAQUE)
+        part_px.append(p.image[..., :3][m])
+        src_px.append(src[..., :3][m])
+    n = sum(len(a) for a in part_px)
+    if n < COLOUR_MIN_PIXELS:
+        return {"applied": False, "reason": f"{n} visible pixels < {COLOUR_MIN_PIXELS}"}
+    gain, offset = fit_colour(np.concatenate(part_px), np.concatenate(src_px))
+    p.image[..., :3] = np.clip(np.round(p.image[..., :3] * gain + offset), 0, 255).astype(np.uint8)
+    return {"applied": True, "pixels": n, "gain": [round(float(g), 4) for g in gain],
+            "offset": [round(float(o), 2) for o in offset]}
+
+
+def _reproject(pm: dict[str, Any], p: Placed, sources: dict[str, np.ndarray]) -> None:
+    """Put each look's source pixels back where the part is visible in that look; canvas look last."""
+    h, w = p.image.shape[:2]
+    for look in sorted(p.looks, key=lambda name: name == pm["canvas"]):
+        p.image = lp.reproject_visible_pixels(
+            p.image,
+            (0, 0, w, h),
+            p.source_crop(sources[look]),
+            p.occluders[look],
+            dilate_iters=REPROJECT_DILATE,
+            feather_sigma=REPROJECT_FEATHER,
+            feather_occluders_only=True,
+        )
+
+
+def _part_flags(p: Placed, canvas: tuple[int, int]) -> list[str]:
+    alpha = p.image[..., 3]
+    ys, xs = np.nonzero(alpha > ALPHA_EMPTY)
+    area = (int(xs.max()) - int(xs.min()) + 1) * (int(ys.max()) - int(ys.min()) + 1) if len(xs) else 0
+    opaque = int((alpha > ALPHA_OPAQUE).sum())
+    small = area < OPAQUE_RECT_MAX_AREA * canvas[0] * canvas[1]
+    return ["opaque-rect"] if area and small and opaque >= OPAQUE_RECT_FILL * area else []
+
+
+def _composite(pm: dict[str, Any], placed: list[Placed], look: str) -> np.ndarray:
+    w, h = pm["canvas_size"]
+    acc = np.zeros((h, w, 4), np.float32)
+    for p in placed:
+        if look not in p.looks or not p.part["check"]:
+            continue
+        x0, y0, x1, y1 = p.box
+        img = p.image.astype(np.float32)
+        a = img[..., 3:4] / 255.0
+        region = acc[y0:y1, x0:x1]
+        region[..., :3] = img[..., :3] * a + region[..., :3] * (1 - a)
+        region[..., 3:4] = img[..., 3:4] + region[..., 3:4] * (1 - a)
+    alpha = acc[..., 3:4]
+    rgb = np.where(alpha > 0, acc[..., :3] * 255.0 / np.where(alpha > 0, alpha, 1.0), 0.0)
+    return np.round(np.concatenate([rgb, alpha], axis=-1)).clip(0, 255).astype(np.uint8)
+
+
+def _midline(pm: dict[str, Any], placed: list[Placed]) -> float:
+    if pm["face_midline_x"] is not None:
+        return pm["face_midline_x"]
+    face = next((p for p in placed if "face" in p.part["tags"]), None)
+    if face is None:
+        raise ValueError('a part has split "lr", but no part is tagged "face": set face_midline_x in the parts map')
+    xs = np.nonzero((face.image[..., 3] > 0).any(axis=0))[0]
+    return face.box[0] + float(xs.min() + xs.max()) / 2
+
+
+def _split_lr(p: Placed, midline: float) -> tuple[list[tuple[str, str, np.ndarray, tuple]], int]:
+    """Cut a part at the midline into (_r, right) and (_l, left) pieces; count the pieces it cuts."""
+    x0, y0, x1, y1 = p.box
+    right = (np.arange(x0, x1) < midline)[None, :]  # the character's right is the image's left
+    alpha = p.image[..., 3] > 0
+    labels, _ = ndimage.label(alpha)
+    on_right = set(np.unique(labels[alpha & right]).tolist())
+    on_left = set(np.unique(labels[alpha & ~right]).tolist())
+    halves = []
+    for suffix, tag, side in (("_r", "right", right), ("_l", "left", ~right)):
+        img = p.image.copy()
+        img[~np.broadcast_to(side, alpha.shape)] = 0
+        box = _crop_box(img[..., 3], (x1 - x0, y1 - y0))
+        if box is not None:
+            bx0, by0, bx1, by1 = box
+            halves.append((suffix, tag, img[by0:by1, bx0:bx1], (x0 + bx0, y0 + by0, x0 + bx1, y0 + by1)))
+    return halves, len(on_right & on_left)
+
+
+def _qa_look(source: np.ndarray, composite: np.ndarray, out_png: Path) -> None:
+    """source | composite | diff heat map (red: colour or alpha difference), on grey."""
+    h, w = source.shape[:2]
+    scale = min(1.0, QA_PANEL_H / h)
+    size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    grey = Image.new("RGBA", (w, h), (128, 128, 128, 255))
+    both = (source[..., 3] > ALPHA_OPAQUE) & (composite[..., 3] > ALPHA_OPAQUE)
+    rgb_diff = np.abs(source[..., :3].astype(np.int16) - composite[..., :3].astype(np.int16)).mean(axis=-1)
+    a_diff = np.abs(source[..., 3].astype(np.int16) - composite[..., 3].astype(np.int16))
+    heat = np.clip(np.maximum(np.where(both, rgb_diff, 0), a_diff) * 4, 0, 255).astype(np.uint8)
+    heat_img = np.zeros((h, w, 3), np.uint8)
+    heat_img[..., 0] = heat
+    panels = [Image.alpha_composite(grey, Image.fromarray(x)).convert("RGB") for x in (source, composite)]
+    panels.append(Image.fromarray(heat_img))
+    sheet = Image.new("RGB", (size[0] * 3, size[1]))
+    for i, panel in enumerate(panels):
+        sheet.paste(panel.resize(size, Image.LANCZOS), (i * size[0], 0))
+    sheet.save(out_png)
+
+
+def _thumb(crop: np.ndarray, box: tuple[int, int, int, int], canvas: tuple[int, int], tile_h: int) -> np.ndarray:
+    scale = tile_h / canvas[1]
+    thumb = Image.new("RGBA", (max(1, round(canvas[0] * scale)), tile_h), (0, 0, 0, 0))
+    size = (max(1, round(crop.shape[1] * scale)), max(1, round(crop.shape[0] * scale)))
+    at = (round(box[0] * scale), round(box[1] * scale))
+    thumb.alpha_composite(Image.fromarray(crop).resize(size, Image.LANCZOS), at)
+    return np.array(thumb)
+
+
+def import_parts(
+    pm: dict[str, Any],
+    inputs: list[RawInput],
+    out_dir: Path,
+    *,
+    color_match: bool = True,
+    min_look_iou: float = MIN_LOOK_IOU,
+    min_part_match: float = MIN_PART_MATCH,
+    ecc: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
+) -> dict[str, Any]:
+    """Run design §4-§5 and write layout.json, parts/, import_report.json and qa/ under ``out_dir``."""
+    canvas = tuple(pm["canvas_size"])
+    sources = {name: _load_rgba(look["source"]) for name, look in pm["looks"].items()}
+    mapping, unused = resolve_inputs(pm, inputs)
+    regs = register_parts(pm, mapping, sources, ecc=ecc)
+    placed = place_parts(pm, mapping, regs)
+    _fill_occluders(pm, placed)
+
+    parts: dict[str, dict[str, Any]] = {}
+    part_failures: list[str] = []
+    for p in placed:
+        pid, checked = p.part["id"], p.part["check"]
+        rep: dict[str, Any] = {"looks": p.looks, "registration": regs[pid].report(), "flags": _part_flags(p, canvas)}
+        look = _register_look(pm, p.part)
+        if checked:
+            vis = p.visible(look)
+            rep["visible_fraction"] = _r6(vis.sum() / max(1, int((p.image[..., 3] > VISIBLE_ALPHA).sum())))
+            rep["match_before"] = _r6(_visible_match(p, look, sources[look]))
+        else:
+            rep["visible_fraction"] = rep["match_before"] = None
+        rep["colour"] = _colour_match(p, sources, color_match)
+        if checked and p.part["reproject"]:
+            _reproject(pm, p, sources)
+        rep["match_after"] = _r6(_visible_match(p, look, sources[look])) if checked else None
+        tiny = checked and rep["visible_fraction"] < TINY_VISIBLE
+        if tiny:
+            rep["flags"].append("tiny-visible")
+        before = rep["match_before"]
+        if checked and not tiny and before is not None and before < min_part_match:
+            part_failures.append(
+                f"part {pid}: {before:.1%} of its visible pixels match before re-projection "
+                f"(under {min_part_match:.0%}): generate it again"
+            )
+        parts[pid] = rep
+
+    out_dir = Path(out_dir)
+    (out_dir / "qa").mkdir(parents=True, exist_ok=True)
+    looks: dict[str, dict[str, Any]] = {}
+    look_failures: list[str] = []
+    for name in pm["looks"]:
+        composite = _composite(pm, placed, name)
+        iou = alpha_iou(composite, sources[name])
+        looks[name] = {"iou": _r6(iou), "parts": sum(1 for p in placed if name in p.looks and p.part["check"])}
+        if iou < min_look_iou:
+            look_failures.append(
+                f"look {name}: alpha IoU {iou:.4f} is under {min_look_iou:g} (a part is missing or misplaced)"
+            )
+        _qa_look(sources[name], composite, out_dir / "qa" / f"look_{name}.png")
+
+    midline = _midline(pm, placed) if any(p.part["split"] for p in placed) else None
+    warnings: list[str] = []
+    layers: list[dict[str, Any]] = []
+    thumbs: list[RawInput] = []
+    parts_dir = out_dir / "parts"
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    for p in placed:
+        pid = p.part["id"]
+        pieces = [("", None, p.image, p.box)]
+        if p.part["split"]:
+            pieces, cut = _split_lr(p, midline)
+            if cut:
+                warnings.append(
+                    f"{pid}: {cut} {'piece crosses' if cut == 1 else 'pieces cross'} the face midline "
+                    f"x={midline:.1f} and {'is' if cut == 1 else 'are'} cut in two"
+                )
+        ids = []
+        for side, tag, crop, (x0, y0, x1, y1) in pieces:
+            for suffix, variant in layer_variants(pm, p.part):
+                layer_id = f"{pid}{side}{suffix}"
+                file = f"{len(layers):02d}_{lp.sanitize_layer_stem(layer_id)}.png"
+                Image.fromarray(crop).save(parts_dir / file)
+                layer: dict[str, Any] = {
+                    "id": layer_id,
+                    "name": layer_id,
+                    "image": {"path": f"parts/{file}", "width": int(x1 - x0), "height": int(y1 - y0)},
+                    "rect": {"left": float(x0), "top": float(y0), "width": float(x1 - x0), "height": float(y1 - y0)},
+                }
+                if p.part["group"]:
+                    layer["group"] = p.part["group"]
+                tags = p.part["tags"] + ([tag] if tag else [])
+                if tags:
+                    layer["tags"] = tags
+                if variant:
+                    layer["variant"] = variant
+                layer.update({"visible": True, "opacity": 1.0})
+                layers.append(layer)
+                ids.append(layer_id)
+                thumbs.append(RawInput(layer_id, regs[pid].method, _thumb(crop, (x0, y0, x1, y1), canvas, 340), True))
+        parts[pid]["layers"] = ids
+
+    groups = list(dict.fromkeys(lay["group"] for lay in layers if "group" in lay))
+    layout = {
+        "format": "psd2live-layout",
+        "version": 1,
+        "name": pm["name"],
+        "canvas": {"width": canvas[0], "height": canvas[1]},
+        "groups": [{"path": g, "visible": True, "opacity": 1.0} for g in groups],
+        "layers": layers,
+    }
+    (out_dir / "layout.json").write_text(json.dumps(layout, indent=2, ensure_ascii=False) + "\n", "utf-8")
+    render_contact_sheet(thumbs, out_dir / "qa" / "parts_sheet.png")
+    failures = look_failures + part_failures
+    report = {
+        "name": pm["name"],
+        "canvas": list(canvas),
+        "ok": not failures,
+        "failures": failures,
+        "flags": [f"unused-input: {key}" for key in unused],
+        "warnings": warnings,
+        "thresholds": {"min_look_iou": min_look_iou, "min_part_match": min_part_match},
+        "midline_x": midline,
+        "looks": looks,
+        "parts": parts,
+        "unused_inputs": unused,
+    }
+    (out_dir / "import_report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", "utf-8")
+    return report
+
+
 # ----------------------------------------------------------------------------- template and sheet
 
 
@@ -626,13 +1032,46 @@ def add_subcommands(sub: Any) -> None:
     p_sheet.add_argument("-o", "--out", type=Path, required=True)
     p_sheet.add_argument("--name", default="model")
 
+    p_imp = sub.add_parser("nb3-import", help="Register, colour-match, re-project and check NB3 parts -> layout.json")
+    p_imp.add_argument("raw", type=Path, nargs="+", help="PSD files and/or PNG folders with the parts map's inputs")
+    p_imp.add_argument("--map", type=Path, required=True, dest="parts_map", help="parts_map.json")
+    p_imp.add_argument("-o", "--out", type=Path, required=True)
+    p_imp.add_argument("--no-color-match", action="store_true", help="Keep NB3's colours in hidden areas")
+    p_imp.add_argument("--min-look-iou", type=float, default=MIN_LOOK_IOU)
+    p_imp.add_argument("--min-part-match", type=float, default=MIN_PART_MATCH)
+
 
 def run(args: argparse.Namespace) -> int:
     """Run an ``nb3-*`` subcommand; errors are raised as ValueError / FileNotFoundError."""
-    inputs = list_raw_inputs(args.raw)
-    args.out.mkdir(parents=True, exist_ok=True)
-    sheet = render_contact_sheet(inputs, args.out / "contact_sheet.png")
-    template = args.out / "parts_map.template.json"
-    template.write_text(json.dumps(build_template(inputs, args.name), indent=2, ensure_ascii=False) + "\n", "utf-8")
-    print(json.dumps({"inputs": len(inputs), "sheet": str(sheet), "template": str(template)}, ensure_ascii=False))
-    return 0
+    if args.cmd == "nb3-sheet":
+        inputs = list_raw_inputs(args.raw)
+        args.out.mkdir(parents=True, exist_ok=True)
+        sheet = render_contact_sheet(inputs, args.out / "contact_sheet.png")
+        template = args.out / "parts_map.template.json"
+        template.write_text(json.dumps(build_template(inputs, args.name), indent=2, ensure_ascii=False) + "\n", "utf-8")
+        print(json.dumps({"inputs": len(inputs), "sheet": str(sheet), "template": str(template)}, ensure_ascii=False))
+        return 0
+    pm = load_parts_map(args.parts_map)
+    report = import_parts(
+        pm,
+        read_inputs(args.raw),
+        args.out,
+        color_match=not args.no_color_match,
+        min_look_iou=args.min_look_iou,
+        min_part_match=args.min_part_match,
+    )
+    for msg in report["flags"] + report["warnings"]:
+        print(f"WARNING: {msg}", file=sys.stderr)
+    for msg in report["failures"]:
+        print(f"FAIL: {msg}", file=sys.stderr)
+    summary = {
+        "ok": report["ok"],
+        "layers": sum(len(p["layers"]) for p in report["parts"].values()),
+        "looks": {name: round(look["iou"], 4) for name, look in report["looks"].items()},
+        "flags": report["flags"],
+        "warnings": report["warnings"],
+        "failures": report["failures"],
+        "report": str(Path(args.out) / "import_report.json"),
+    }
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0 if report["ok"] else 1

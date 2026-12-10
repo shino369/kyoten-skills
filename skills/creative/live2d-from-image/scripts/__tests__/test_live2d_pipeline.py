@@ -161,6 +161,24 @@ def test_reproject_visible_pixels_replaces_unoccluded_and_preserves_occluded():
     assert out[35, 20, 3] == 255
 
 
+def test_reproject_visible_pixels_can_keep_the_silhouette_sharp():
+    orig = np.zeros((40, 40, 4), dtype=np.uint8)
+    orig[5:35, 5:35] = (200, 50, 10, 255)
+    layer = np.zeros((40, 40, 4), dtype=np.uint8)
+    layer[5:35, 5:35] = (20, 40, 220, 255)
+    occluder = np.zeros((40, 40), dtype=bool)
+    occluder[0:12, :] = True
+
+    soft = lp.reproject_visible_pixels(layer, (0, 0, 40, 40), orig, occluder)
+    sharp = lp.reproject_visible_pixels(layer, (0, 0, 40, 40), orig, occluder, feather_occluders_only=True)
+
+    assert tuple(soft[34, 20, :3]) != (200, 50, 10)  # See-through default: the outline keeps some layer RGB
+    assert tuple(sharp[34, 20, :3]) == (200, 50, 10)  # silhouette edge: source pixels only
+    assert tuple(sharp[6, 20, :3]) == (20, 40, 220)  # behind the occluder: the layer's own pixels
+    assert 20 < sharp[16, 20, 0] < 200  # feathered towards the occluder
+    assert tuple(sharp[30, 20, :3]) == (200, 50, 10)
+
+
 def test_split_eyes_and_brows_front_three_quarter_and_warnings(tmp_path: Path):
     # Front-facing eyes + tiny noise speck
     img = np.zeros((100, 200, 4), dtype=np.uint8)

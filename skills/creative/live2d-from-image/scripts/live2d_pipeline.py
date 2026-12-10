@@ -149,11 +149,14 @@ def reproject_visible_pixels(
     dilate_iters: int = 3,
     feather_sigma: float = 1.5,
     alpha_threshold: int = 20,
+    feather_occluders_only: bool = False,
 ) -> np.ndarray:
     """Replace blurry See-through RGB with sharp original pixels wherever visible.
 
     Pixels behind occluding front layers retain See-through's inpainted RGB with a
-    smooth Gaussian feather transition.
+    smooth Gaussian feather transition. With ``feather_occluders_only`` the feather runs
+    only across the occluder edge, so the layer's own silhouette takes the original's
+    pixels unblended (NB3 parts, whose outlines are often redrawn).
     """
     x0, y0, x1, y1 = box
     out = layer_arr.copy()
@@ -165,7 +168,10 @@ def reproject_visible_pixels(
     occ_dil = ndimage.binary_dilation(occ_patch, iterations=dilate_iters)
     vis = st_alpha & orig_alpha & (~occ_dil)
 
-    w = ndimage.gaussian_filter(vis.astype(np.float32), sigma=feather_sigma)
+    if feather_occluders_only:
+        w = ndimage.gaussian_filter((~occ_dil).astype(np.float32), sigma=feather_sigma) * (st_alpha & orig_alpha)
+    else:
+        w = ndimage.gaussian_filter(vis.astype(np.float32), sigma=feather_sigma)
     w = np.clip(w, 0.0, 1.0)[..., None]
 
     out[:, :, :3] = np.round(
