@@ -163,6 +163,20 @@ export const IRODORI_DEFAULTS = {
     '[心配そうに]': '🥺',
     '[得意げに]': '😎',
   }),
+  /**
+   * Irodori-TTS v5 reads Japanese tags aloud and ignores emoji, so on v5 each
+   * plugin tag maps to an English tag from its tags.csv (all tier 1). A `<name>`
+   * value wraps the rest of that sentence in `<name>` … `</name>`. Unmapped tags are stripped.
+   */
+  tagMap: /** @type {Record<string, string>} */ ({
+    '[甘えるように]': '[cutesy tone]',
+    '[優しく]': '[gentle]',
+    '[からかうように]': '[playfully teasing]',
+    '[呆れたように]': '[playfully exasperated]',
+    '[囁き]': '<whisper>',
+    '[心配そうに]': '[concerned]',
+    '[得意げに]': '[playfully smug]',
+  }),
 };
 
 export const DEFAULTS = {
@@ -363,6 +377,10 @@ export function loadConfig(
     tagEmoji: {
       ...IRODORI_DEFAULTS.tagEmoji,
       ...(user.irodori?.tagEmoji ?? {}),
+    },
+    tagMap: {
+      ...IRODORI_DEFAULTS.tagMap,
+      ...(user.irodori?.tagMap ?? {}),
     },
   };
   const rawProgress = /** @type {unknown} */ (user.progress);

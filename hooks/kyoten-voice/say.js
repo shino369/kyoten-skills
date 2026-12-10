@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { IRODORI_DEFAULTS, loadConfig } from './config.js';
+import { IRODORI_DEFAULTS, irodoriVersion, loadConfig } from './config.js';
 import { claimGeneration, isCurrentGeneration, stopRecorded } from './proc.js';
 import { needsSpoken, spokenParts } from './spoken.js';
 import { pickTags, rulesTag } from './tag.js';
@@ -565,18 +565,44 @@ export function shouldUseSpoken(job, requests, config) {
 }
 
 /**
- * Convert Drama `[tag]` markers into Irodori-TTS inline emoji so Irodori never
- * reads bracketed tag names aloud. Unmapped tags are stripped.
+ * Convert the plugin's `[tag]` markers for Irodori-TTS so it never reads a tag
+ * name aloud. v4: inline emoji (`tagEmoji`). v5: English tags (`tagMap`); a
+ * `<name>` value wraps the rest of its sentence (up to `。！？!?`, the next tag,
+ * or the end) in `<name>` … `</name>`, so a whisper never spans the whole
+ * request and v5 still starts early. Unmapped tags are stripped.
  *
  * @param {string} input
- * @param {Record<string, string>} [tagEmoji]
+ * @param {Pick<typeof IRODORI_DEFAULTS, 'tagEmoji'> & Partial<typeof IRODORI_DEFAULTS>} [irodori]
+ * @param {4 | 5} [version]
  * @returns {string}
  */
 export function formatIrodoriInput(
   input,
-  tagEmoji = IRODORI_DEFAULTS.tagEmoji
+  irodori = IRODORI_DEFAULTS,
+  version = 4
 ) {
-  return input.replace(/\[[^\]\n]*\]/g, (tag) => tagEmoji[tag] ?? '');
+  if (version !== 5) {
+    return input.replace(/\[[^\]\n]*\]/g, (tag) => irodori.tagEmoji[tag] ?? '');
+  }
+  const tagMap = irodori.tagMap ?? IRODORI_DEFAULTS.tagMap;
+  let out = '';
+  let close = '';
+  let last = 0;
+  for (const m of input.matchAll(/\[[^\]\n]*\]|[。！？!?]+/g)) {
+    out += input.slice(last, m.index);
+    last = m.index + m[0].length;
+    if (m[0].startsWith('[')) {
+      out += close;
+      const mapped = tagMap[m[0]] ?? '';
+      const scope = /^<([A-Za-z][\w-]*)>$/.exec(mapped);
+      close = scope ? `</${scope[1]}>` : '';
+      out += mapped;
+    } else {
+      out += m[0] + close;
+      close = '';
+    }
+  }
+  return out + input.slice(last) + close;
 }
 
 /**
@@ -584,7 +610,7 @@ export function formatIrodoriInput(
  *
  * @param {string} voice
  * @param {string} input
- * @param {{ engine?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
+ * @param {{ engine?: string, model?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
  * @param {number} [seed]
  * @returns {Record<string, unknown>}
  */
@@ -593,7 +619,9 @@ export function speechRequestBody(voice, input, config, seed) {
   const irodori = config?.irodori ?? IRODORI_DEFAULTS;
   /** @type {Record<string, unknown>} */
   const body = {
-    input: isIrodori ? formatIrodoriInput(input, irodori.tagEmoji) : input,
+    input: isIrodori
+      ? formatIrodoriInput(input, irodori, irodoriVersion(config?.model ?? ''))
+      : input,
     voice,
     response_format: 'pcm',
     ...(seed === undefined ? {} : { seed }),
@@ -628,7 +656,7 @@ export function speechRequestBody(voice, input, config, seed) {
  * @param {number} [seed]
  * @param {number} [timeoutMs]
  * @param {typeof fetch} [fetchImpl]
- * @param {{ engine?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
+ * @param {{ engine?: string, model?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
  */
 export async function synthesize(
   port,

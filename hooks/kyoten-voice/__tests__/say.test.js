@@ -1168,6 +1168,100 @@ describe('synthesize', () => {
   });
 });
 
+describe('formatIrodoriInput on v5', () => {
+  const v5 = loadConfig(
+    '/plug',
+    vi.fn(() => JSON.stringify({ model: 'irodori-tts-v5' })),
+    '/home/me'
+  ).irodori;
+
+  test('should map each plugin tag to its v5 English tag', () => {
+    expect(
+      formatIrodoriInput(
+        '[甘えるように]ねえ。[優しく]えらいね。[からかうように]ほらほら。[呆れたように]はぁ。[心配そうに]大丈夫？[得意げに]当然よね。',
+        v5,
+        5
+      )
+    ).toBe(
+      '[cutesy tone]ねえ。[gentle]えらいね。[playfully teasing]ほらほら。[playfully exasperated]はぁ。[concerned]大丈夫？[playfully smug]当然よね。'
+    );
+  });
+
+  test('should whisper only up to the end of that sentence so v5 can start early', () => {
+    expect(
+      formatIrodoriInput('[囁き]ないしょだよ。でもね、えらいよ。', v5, 5)
+    ).toBe('<whisper>ないしょだよ。</whisper>でもね、えらいよ。');
+    expect(formatIrodoriInput('[囁き]ほんとに？！うん。', v5, 5)).toBe(
+      '<whisper>ほんとに？！</whisper>うん。'
+    );
+    expect(formatIrodoriInput('ねえ、[囁き]ここだけの話', v5, 5)).toBe(
+      'ねえ、<whisper>ここだけの話</whisper>'
+    );
+  });
+
+  test('should close a whisper before the next tag so tags never nest', () => {
+    expect(
+      formatIrodoriInput('[囁き]ないしょ、[優しく]えらいよ。', v5, 5)
+    ).toBe('<whisper>ないしょ、</whisper>[gentle]えらいよ。');
+  });
+
+  test('should strip unmapped tags so no tag is read aloud', () => {
+    expect(formatIrodoriInput('[謎タグ]すごいよ。[]ね。', v5, 5)).toBe(
+      'すごいよ。ね。'
+    );
+  });
+
+  test('should keep emoji on v4 even with a tagMap present', () => {
+    expect(formatIrodoriInput('[囁き]ないしょだよ。', v5, 4)).toBe(
+      '👂ないしょだよ。'
+    );
+    expect(formatIrodoriInput('[優しく]えらいね。', v5)).toBe('🫶えらいね。');
+  });
+
+  test('should take a user tagMap over the defaults, scoping any <tag> value', () => {
+    const cfg = loadConfig(
+      '/plug',
+      vi.fn(() =>
+        JSON.stringify({
+          model: 'irodori-tts-v5',
+          irodori: {
+            tagMap: { '[優しく]': '<soft>', '[得意げに]': '' },
+          },
+        })
+      ),
+      '/home/me'
+    );
+    expect(cfg.irodori.tagMap['[からかうように]']).toBe('[playfully teasing]');
+    expect(
+      formatIrodoriInput('[優しく]えらいね。[得意げに]ふふん。', cfg.irodori, 5)
+    ).toBe('<soft>えらいね。</soft>ふふん。');
+  });
+
+  test('should send v5 tags in the request body for a v5 model and emoji for v4.1', () => {
+    const v5Cfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ model: 'irodori-tts-v5-16' })),
+      '/home/me'
+    );
+    expect(
+      speechRequestBody('echan', '[からかうように]ほらほら。', v5Cfg)
+    ).toEqual({
+      input: '[playfully teasing]ほらほら。',
+      voice: 'echan',
+      response_format: 'pcm',
+      steps: 16,
+    });
+    const mfCfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ model: 'irodori-tts-mf' })),
+      '/home/me'
+    );
+    expect(
+      speechRequestBody('echan', '[からかうように]ほらほら。', mfCfg).input
+    ).toBe('😏ほらほら。');
+  });
+});
+
 describe('shouldUseSpoken', () => {
   const baseCfg = loadConfig(
     '/plug',
