@@ -1035,30 +1035,45 @@ def validate_moc3_dir(moc3_dir: Path, *, require_vtube_json: bool = False) -> di
     return result
 
 
+# A deformer whose id exceeds the 64-byte .moc3 record is written under a truncated, unique id.
+# Nothing outside the .moc3 refers to deformers by id (physics, motions and expressions name
+# parameters and parts), so these are renames, not losses. Truncated parameter ids stay losses.
+_DEFORMER_RENAME_RE = re.compile(r"^Deformer change not representable: IdTruncated(AndDisambiguated)?\(")
+
+
 def summarize_export_losses(export_results: Mapping[str, Any]) -> dict[str, Any]:
-    """Summarize dropped and approximated compiler losses reported by PSD2Live exports."""
+    """Summarize dropped and approximated compiler losses reported by PSD2Live exports.
+
+    Truncated deformer ids are listed apart as ``renamed_deformers`` and do not count as dropped.
+    """
     total_dropped = 0
     total_approximated = 0
+    total_renamed = 0
     by_target: dict[str, dict[str, Any]] = {}
     for target, info in export_results.items():
         if not info.get("ok"):
             continue
         res = info.get("result")
         losses = res.get("losses", []) if isinstance(res, Mapping) else []
-        dropped_items = [item for item in losses if isinstance(item, Mapping) and item.get("handling") == "dropped"]
+        dropped_all = [item for item in losses if isinstance(item, Mapping) and item.get("handling") == "dropped"]
+        renamed = [item for item in dropped_all if _DEFORMER_RENAME_RE.match(str(item.get("note", "")))]
+        dropped_items = [item for item in dropped_all if item not in renamed]
         approx_count = sum(
             1 for item in losses if isinstance(item, Mapping) and item.get("handling") == "approximated"
         )
         total_dropped += len(dropped_items)
         total_approximated += approx_count
+        total_renamed += len(renamed)
         by_target[target] = {
             "dropped": len(dropped_items),
             "approximated": approx_count,
             "dropped_items": dropped_items,
+            "renamed_deformers": renamed,
         }
     return {
         "total_dropped": total_dropped,
         "total_approximated": total_approximated,
+        "total_renamed_deformers": total_renamed,
         "by_target": by_target,
     }
 
@@ -1944,7 +1959,11 @@ def main(argv: list[str] | None = None) -> int:
         moc_ok = moc_val is None or bool(moc_val.get("ok"))
         vts_ok = vts_val is None or bool(vts_val.get("ok"))
         losses_ok = args.allow_export_losses or report.get("export_losses", {}).get("total_dropped", 0) == 0
-        return 0 if (all_exports_ok and moc_ok and vts_ok and losses_ok) else 1
+        # A physics output missing from the .moc3 is dead physics whatever the loss list says.
+        physics_ok = args.allow_export_losses or not any(
+            (val or {}).get("physics_unmatched_outputs") for val in (moc_val, vts_val)
+        )
+        return 0 if (all_exports_ok and moc_ok and vts_ok and losses_ok and physics_ok) else 1
     except (ValueError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

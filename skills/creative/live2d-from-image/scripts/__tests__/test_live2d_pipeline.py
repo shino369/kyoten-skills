@@ -861,12 +861,30 @@ def test_summarize_export_losses():
             "web": {"ok": True, "result": {"exported": "web"}},
         }
     )
-    assert summary["total_dropped"] == 1
+    # The recorded dropped loss is a truncated deformer id: a rename, not a loss.
+    assert summary["total_dropped"] == 0
     assert summary["total_approximated"] == 1
-    assert summary["by_target"]["moc3"]["dropped"] == 1
+    assert summary["total_renamed_deformers"] == 1
+    assert summary["by_target"]["moc3"]["dropped"] == 0
     assert summary["by_target"]["moc3"]["approximated"] == 1
+    assert len(summary["by_target"]["moc3"]["renamed_deformers"]) == 1
     assert "gif" not in summary["by_target"]
     assert summary["by_target"]["web"]["dropped"] == 0
+
+
+def test_summarize_export_losses_should_not_count_truncated_deformer_ids_as_dropped():
+    def item(obj, note):
+        return {"object": obj, "feature": "structure", "handling": "dropped", "note": note}
+
+    deformer = item("modifier:m1:6162", "Deformer change not representable: IdTruncated(recordByteWidth=64, writtenId=modifier:m1:61)")
+    deformer2 = item("modifier:m1:6364", "Deformer change not representable: IdTruncatedAndDisambiguated(recordByteWidth=64, writtenId=x-2)")
+    parameter = item("modifier:m6:6566", "Parameter change not representable: IdTruncated(recordByteWidth=64, writtenId=modifier:m6:65)")
+
+    summary = lp.summarize_export_losses({"moc3": {"ok": True, "result": {"losses": [deformer, deformer2, parameter]}}})
+
+    assert summary["total_dropped"] == 1 and summary["by_target"]["moc3"]["dropped_items"] == [parameter]
+    assert summary["total_renamed_deformers"] == 2
+    assert summary["by_target"]["moc3"]["renamed_deformers"] == [deformer, deformer2]
 
 
 # ---------- F1/F7: PSD2Live discovery (Win/macOS/Linux), command builder & wait_for_mcp ----------
@@ -1256,15 +1274,15 @@ def test_recorded_mcp_contract_fixture(tmp_path: Path):
     motion_edit = next(kw for t, kw in client_box[0].edits if t == "motion_put")
     assert motion_edit["clip"]["curves"][0]["keys"][0]["value"] == pytest.approx(14.3)
     # F2: Export losses surfaced
-    # The fixture's one dropped and one approximated loss, reported once per target.
+    # The fixture's one truncated deformer id and one approximated loss, reported once per target.
     by_target = report["export_losses"]["by_target"]
-    assert {t: (v["dropped"], v["approximated"]) for t, v in by_target.items()} == {
-        "moc3": (1, 1),
-        "vtube-studio": (1, 1),
-        "web": (0, 0),
-        "gif": (0, 0),
+    assert {t: (v["dropped"], v["approximated"], len(v["renamed_deformers"])) for t, v in by_target.items()} == {
+        "moc3": (0, 1, 1),
+        "vtube-studio": (0, 1, 1),
+        "web": (0, 0, 0),
+        "gif": (0, 0, 0),
     }
-    assert report["export_losses"]["total_dropped"] == 2
+    assert report["export_losses"]["total_dropped"] == 0 and report["export_losses"]["total_renamed_deformers"] == 2
     # The truncated ID disconnects the physics output; validation must name it.
     for key in ("moc3_validation", "vts_validation"):
         val = report[key]
@@ -1951,6 +1969,20 @@ def test_cli_subcommands_and_error_handling(tmp_path: Path, monkeypatch, capsys)
         )
         == 0
     )
+    capsys.readouterr()
+
+    # run-p2l fails when a physics output is missing from the .moc3, even with no dropped loss
+    monkeypatch.setattr(
+        lp,
+        "run_p2l_pipeline",
+        lambda **kw: {
+            "moc3_validation": {"ok": True, "physics_unmatched_outputs": ["modifier:m6:6861"]},
+            "vts_validation": {"ok": True, "physics_unmatched_outputs": []},
+            "export_losses": {"total_dropped": 0, "total_approximated": 0, "by_target": {}},
+            "exports": {"moc3": {"ok": True}},
+        },
+    )
+    assert lp.main(["run-p2l", "--layout", str(lay), "--out", str(tmp_path / "o"), "--name", "n"]) == 1
     capsys.readouterr()
 
     # F2: run-p2l fails when vts_validation.ok is False
