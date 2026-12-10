@@ -161,6 +161,24 @@ def test_reproject_visible_pixels_replaces_unoccluded_and_preserves_occluded():
     assert out[35, 20, 3] == 255
 
 
+def test_reproject_visible_pixels_can_keep_the_silhouette_sharp():
+    orig = np.zeros((40, 40, 4), dtype=np.uint8)
+    orig[5:35, 5:35] = (200, 50, 10, 255)
+    layer = np.zeros((40, 40, 4), dtype=np.uint8)
+    layer[5:35, 5:35] = (20, 40, 220, 255)
+    occluder = np.zeros((40, 40), dtype=bool)
+    occluder[0:12, :] = True
+
+    soft = lp.reproject_visible_pixels(layer, (0, 0, 40, 40), orig, occluder)
+    sharp = lp.reproject_visible_pixels(layer, (0, 0, 40, 40), orig, occluder, feather_occluders_only=True)
+
+    assert tuple(soft[34, 20, :3]) != (200, 50, 10)  # See-through default: the outline keeps some layer RGB
+    assert tuple(sharp[34, 20, :3]) == (200, 50, 10)  # silhouette edge: source pixels only
+    assert tuple(sharp[6, 20, :3]) == (20, 40, 220)  # behind the occluder: the layer's own pixels
+    assert 20 < sharp[16, 20, 0] < 200  # feathered towards the occluder
+    assert tuple(sharp[30, 20, :3]) == (200, 50, 10)
+
+
 def test_split_eyes_and_brows_front_three_quarter_and_warnings(tmp_path: Path):
     # Front-facing eyes + tiny noise speck
     img = np.zeros((100, 200, 4), dtype=np.uint8)
@@ -612,6 +630,35 @@ def test_patch_web_viewer_escapes_html_script_and_comments(tmp_path: Path):
     assert "p2lReady" in text
 
 
+def test_web_viewer_should_carry_the_slider_panel_and_its_config():
+    text = lp.build_web_viewer_html({"sliders": {"groups": {"Outfit": ["ParamOutfit"]}, "hide": ["ParamX"]}})
+
+    for marker in ('id="params-btn"', 'id="params"', 'id="auto-motion"', 'id="params-reset"', 'id="physics-reset"',
+                   'id="params-copy"', 'id="params-json"', "parameterRanges", "globalThis.p2lPlayer"):
+        assert marker in text
+    assert '"groups": {"Outfit": ["ParamOutfit"]}' in text
+    # verify_web.mjs counts .toggle-btn as toggles: the panel's own buttons must not use that class
+    assert text.count('class="toggle-btn"') == 0 and text.count('class="panel-btn"') == 4
+    assert "<script" in lp.build_web_viewer_html({"sliders": True})
+
+
+@pytest.mark.parametrize(
+    "sliders,fragment",
+    [
+        ("yes", "web_ui.sliders must be"),
+        ({"group": {}}, "web_ui.sliders must be"),
+        ({"groups": []}, "groups"),
+        ({"groups": {"Eye": "ParamEyeLOpen"}}, "groups"),
+        ({"groups": {"Eye": [1]}}, "groups"),
+        ({"hide": "ParamX"}, "hide"),
+        ({"hide": [1]}, "hide"),
+    ],
+)
+def test_web_viewer_should_reject_a_bad_slider_config(sliders, fragment):
+    with pytest.raises(ValueError, match=fragment):
+        lp.build_web_viewer_html({"sliders": sliders})
+
+
 def test_validate_moc3_dir_strict_checks(tmp_path: Path):
     # Missing directory
     missing = lp.validate_moc3_dir(tmp_path / "nope")
@@ -814,12 +861,30 @@ def test_summarize_export_losses():
             "web": {"ok": True, "result": {"exported": "web"}},
         }
     )
-    assert summary["total_dropped"] == 1
+    # The recorded dropped loss is a truncated deformer id: a rename, not a loss.
+    assert summary["total_dropped"] == 0
     assert summary["total_approximated"] == 1
-    assert summary["by_target"]["moc3"]["dropped"] == 1
+    assert summary["total_renamed_deformers"] == 1
+    assert summary["by_target"]["moc3"]["dropped"] == 0
     assert summary["by_target"]["moc3"]["approximated"] == 1
+    assert len(summary["by_target"]["moc3"]["renamed_deformers"]) == 1
     assert "gif" not in summary["by_target"]
     assert summary["by_target"]["web"]["dropped"] == 0
+
+
+def test_summarize_export_losses_should_not_count_truncated_deformer_ids_as_dropped():
+    def item(obj, note):
+        return {"object": obj, "feature": "structure", "handling": "dropped", "note": note}
+
+    deformer = item("modifier:m1:6162", "Deformer change not representable: IdTruncated(recordByteWidth=64, writtenId=modifier:m1:61)")
+    deformer2 = item("modifier:m1:6364", "Deformer change not representable: IdTruncatedAndDisambiguated(recordByteWidth=64, writtenId=x-2)")
+    parameter = item("modifier:m6:6566", "Parameter change not representable: IdTruncated(recordByteWidth=64, writtenId=modifier:m6:65)")
+
+    summary = lp.summarize_export_losses({"moc3": {"ok": True, "result": {"losses": [deformer, deformer2, parameter]}}})
+
+    assert summary["total_dropped"] == 1 and summary["by_target"]["moc3"]["dropped_items"] == [parameter]
+    assert summary["total_renamed_deformers"] == 2
+    assert summary["by_target"]["moc3"]["renamed_deformers"] == [deformer, deformer2]
 
 
 # ---------- F1/F7: PSD2Live discovery (Win/macOS/Linux), command builder & wait_for_mcp ----------
@@ -1209,15 +1274,15 @@ def test_recorded_mcp_contract_fixture(tmp_path: Path):
     motion_edit = next(kw for t, kw in client_box[0].edits if t == "motion_put")
     assert motion_edit["clip"]["curves"][0]["keys"][0]["value"] == pytest.approx(14.3)
     # F2: Export losses surfaced
-    # The fixture's one dropped and one approximated loss, reported once per target.
+    # The fixture's one truncated deformer id and one approximated loss, reported once per target.
     by_target = report["export_losses"]["by_target"]
-    assert {t: (v["dropped"], v["approximated"]) for t, v in by_target.items()} == {
-        "moc3": (1, 1),
-        "vtube-studio": (1, 1),
-        "web": (0, 0),
-        "gif": (0, 0),
+    assert {t: (v["dropped"], v["approximated"], len(v["renamed_deformers"])) for t, v in by_target.items()} == {
+        "moc3": (0, 1, 1),
+        "vtube-studio": (0, 1, 1),
+        "web": (0, 0, 0),
+        "gif": (0, 0, 0),
     }
-    assert report["export_losses"]["total_dropped"] == 2
+    assert report["export_losses"]["total_dropped"] == 0 and report["export_losses"]["total_renamed_deformers"] == 2
     # The truncated ID disconnects the physics output; validation must name it.
     for key in ("moc3_validation", "vts_validation"):
         val = report[key]
@@ -1904,6 +1969,20 @@ def test_cli_subcommands_and_error_handling(tmp_path: Path, monkeypatch, capsys)
         )
         == 0
     )
+    capsys.readouterr()
+
+    # run-p2l fails when a physics output is missing from the .moc3, even with no dropped loss
+    monkeypatch.setattr(
+        lp,
+        "run_p2l_pipeline",
+        lambda **kw: {
+            "moc3_validation": {"ok": True, "physics_unmatched_outputs": ["modifier:m6:6861"]},
+            "vts_validation": {"ok": True, "physics_unmatched_outputs": []},
+            "export_losses": {"total_dropped": 0, "total_approximated": 0, "by_target": {}},
+            "exports": {"moc3": {"ok": True}},
+        },
+    )
+    assert lp.main(["run-p2l", "--layout", str(lay), "--out", str(tmp_path / "o"), "--name", "n"]) == 1
     capsys.readouterr()
 
     # F2: run-p2l fails when vts_validation.ok is False

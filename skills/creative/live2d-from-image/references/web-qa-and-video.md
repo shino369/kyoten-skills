@@ -54,6 +54,20 @@ Include a `"web_ui"` section in `post_rig.json` (or run `live2d_pipeline.py patc
 - `exclusive_group`: turns off sibling toggles sharing the same parameter (e.g., mutually exclusive arm poses).
 - `requires`: automatically enables a prerequisite toggle (e.g., enabling `SketchText` turns on `Sketchbook`, and turning off `Sketchbook` turns off `SketchText`).
 
+### Parameter sliders
+
+Add `"sliders": true` (or `{"groups": {...}, "hide": [...]}`) to `web_ui` for a **Parameters** side panel that works on every PSD2Live web export:
+
+```json
+"sliders": { "groups": { "Outfit": ["ParamOutfit"] }, "hide": ["ParamBreath"] }
+```
+
+- One slider per `player.parameterRanges()` entry (min, max, default), grouped by id prefix: Angle, Eye, Brow, Mouth, Body, Hair, then Other. `groups` maps a label to exact ids and comes first; `hide` drops ids.
+- A touched slider is held: `update(dt)` re-asserts it after the toggles. Clicking a toggle releases the held sliders on the parameters that click changes and moves them to the toggle's value, so the later write wins. **Reset** releases every held slider. Physics outputs (such as short-ID hair sway) are rewritten by physics every frame, so leave them out of `sliders.groups` or `hide` them.
+- **Auto motion** switches blink, breathing, and gaze (`player.behaviors(7)` / `0`). The runtime applies behaviors on top of `setParameter`, so untick it to pose angles and eyes.
+- **Physics reset** calls `resetSimulation()`. **Copy JSON** writes the held values as `{"ParamX": v}` into the panel (and the clipboard), ready for `expressions.json` entries or `extra_poses.json`.
+- The viewer sets `globalThis.p2lPlayer` for QA scripts.
+
 ## 2. Automated Headless WebGL QA (`scripts/verify_web.mjs`)
 
 Run against any `export_web` directory (requires `playwright` in the calling workspace):
@@ -64,6 +78,7 @@ node .agents/skills/live2d-from-image/scripts/verify_web.mjs \
   --expression "exp_cry" \
   --toggle "Headdress OFF" \
   --toggle "SheepAndBook" \
+  --slider ParamAngleX=20 \
   --channel chrome \
   --screenshot "<out_dir>/verify_web_live.png" \
   --json
@@ -73,6 +88,7 @@ Exits `0` only when:
 
 - Local static HTTP server loads `p2l_runtime.wasm` and `layout.p2lrt` cleanly.
 - Requested expression and toggles activate with expected `aria-pressed="true"` state.
+- Each `--slider <ParamId>=<value>` (repeatable; needs `web_ui.sliders`) is set through the Parameters panel with Auto motion off, and `parameterValues()` reads it back within 0.001 after the viewer has run frames.
 - Pointer gaze movement completes without WebGL/JS runtime errors (`errors.length === 0` and `#error` is empty).
 
 ## 3. Deterministic 60fps Showcase / 3:4 Portrait Video Rendering

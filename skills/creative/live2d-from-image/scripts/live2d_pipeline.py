@@ -13,6 +13,7 @@ Subcommands (run with uv, nothing installed globally):
   patch-web       Upgrade export_web/index.html with independent ON/OFF
                   prop/pose toggles combinable with any facial expression.
   validate-moc3   Inspect *.moc3 header, *.model3.json references, and physics3.
+  nb3-*           Case 3: Nano Banana 3 parts (nb3_parts.py next to this file).
 
 Run it through the `l2d` helper in SKILL.md from a folder you trust, never from inside a folder
 of received artwork: uv reads pyproject.toml, uv.toml, and .venv from the folder it runs in.
@@ -148,11 +149,14 @@ def reproject_visible_pixels(
     dilate_iters: int = 3,
     feather_sigma: float = 1.5,
     alpha_threshold: int = 20,
+    feather_occluders_only: bool = False,
 ) -> np.ndarray:
     """Replace blurry See-through RGB with sharp original pixels wherever visible.
 
     Pixels behind occluding front layers retain See-through's inpainted RGB with a
-    smooth Gaussian feather transition.
+    smooth Gaussian feather transition. With ``feather_occluders_only`` the feather runs
+    only across the occluder edge, so the layer's own silhouette takes the original's
+    pixels unblended (NB3 parts, whose outlines are often redrawn).
     """
     x0, y0, x1, y1 = box
     out = layer_arr.copy()
@@ -164,7 +168,10 @@ def reproject_visible_pixels(
     occ_dil = ndimage.binary_dilation(occ_patch, iterations=dilate_iters)
     vis = st_alpha & orig_alpha & (~occ_dil)
 
-    w = ndimage.gaussian_filter(vis.astype(np.float32), sigma=feather_sigma)
+    if feather_occluders_only:
+        w = ndimage.gaussian_filter((~occ_dil).astype(np.float32), sigma=feather_sigma) * (st_alpha & orig_alpha)
+    else:
+        w = ndimage.gaussian_filter(vis.astype(np.float32), sigma=feather_sigma)
     w = np.clip(w, 0.0, 1.0)[..., None]
 
     out[:, :, :3] = np.round(
@@ -550,8 +557,30 @@ def build_single_image_layout(
 # ---------- Web viewer upgrade & MOC3 validation ----------
 
 
+def _check_slider_config(sliders: Any) -> None:
+    """``web_ui.sliders``: absent, a bool, or {"groups": {label: [ids]}, "hide": [ids]}."""
+    if sliders is None or isinstance(sliders, bool):
+        return
+    if not isinstance(sliders, dict) or set(sliders) - {"groups", "hide"}:
+        raise ValueError('web_ui.sliders must be true or {"groups": {...}, "hide": [...]}')
+    groups = sliders.get("groups", {})
+    if not isinstance(groups, dict) or not all(
+        isinstance(ids, list) and all(isinstance(i, str) for i in ids) for ids in groups.values()
+    ):
+        raise ValueError("web_ui.sliders.groups must map a label to a list of parameter ids")
+    hide = sliders.get("hide", [])
+    if not isinstance(hide, list) or not all(isinstance(i, str) for i in hide):
+        raise ValueError("web_ui.sliders.hide must be a list of parameter ids")
+
+
 def build_web_viewer_html(web_ui: Mapping[str, Any]) -> str:
-    """Build export_web/index.html with independent ON/OFF prop/pose toggles."""
+    """Build export_web/index.html with independent ON/OFF prop/pose toggles.
+
+    ``web_ui.sliders`` adds a Parameters side panel: one held slider per runtime parameter,
+    grouped by id prefix, with Auto motion, Physics reset, Reset and Copy JSON. A toggle click
+    releases the held sliders on the parameters it changes (the later write wins).
+    """
+    _check_slider_config(web_ui.get("sliders"))
     title = html.escape(str(web_ui.get("title", "Live2D Viewer")))
     cfg_json = (
         json.dumps(dict(web_ui), ensure_ascii=False)
@@ -569,19 +598,40 @@ def build_web_viewer_html(web_ui: Mapping[str, Any]) -> str:
 <style>
   html, body {{ margin: 0; height: 100%; background: #f4f4f4; font: 14px system-ui, sans-serif; color: #222; }}
   main {{ display: flex; flex-direction: column; height: 100%; }}
-  canvas {{ flex: 1; width: 100%; min-height: 0; touch-action: none; }}
+  .stage-row {{ flex: 1; display: flex; min-height: 0; }}
+  canvas {{ flex: 1; width: 100%; min-width: 0; min-height: 0; touch-action: none; }}
+  #params {{ width: 320px; overflow-y: auto; padding: 8px 10px; border-left: 1px solid #ddd; background: #fafafa; }}
+  #params[hidden] {{ display: none; }}
+  .params-bar {{ display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }}
+  #params-json {{ width: 100%; box-sizing: border-box; font: 12px ui-monospace, monospace; }}
+  #params fieldset {{ border: 1px solid #ddd; border-radius: 6px; margin: 6px 0; padding: 4px 8px; }}
+  .slider {{ display: grid; grid-template-columns: 1fr 120px 44px; gap: 6px; align-items: center; font-size: 12px; }}
+  .slider span {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
   nav {{ display: flex; gap: 10px 14px; align-items: center; padding: 8px 12px; flex-wrap: wrap; border-top: 1px solid #ddd; background: #fafafa; }}
   .toggles {{ display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }}
-  .toggle-btn {{ padding: 4px 10px; border: 1px solid #bbb; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; color: #222; }}
-  .toggle-btn[aria-pressed="true"] {{ background: #2b4c7e; color: #fff; border-color: #2b4c7e; }}
+  .toggle-btn, .panel-btn {{ padding: 4px 10px; border: 1px solid #bbb; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; color: #222; }}
+  .toggle-btn[aria-pressed="true"], .panel-btn[aria-pressed="true"] {{ background: #2b4c7e; color: #fff; border-color: #2b4c7e; }}
   .sep {{ width: 1px; height: 20px; background: #d0d0d0; }}
   #error {{ color: #b00020; }}
 </style>
 </head>
 <body>
 <main>
-  <canvas id="stage"></canvas>
+  <div class="stage-row">
+    <canvas id="stage"></canvas>
+    <aside id="params" hidden>
+      <div class="params-bar">
+        <label><input id="auto-motion" type="checkbox" checked> Auto motion</label>
+        <button id="physics-reset" type="button" class="panel-btn">Physics reset</button>
+        <button id="params-reset" type="button" class="panel-btn">Reset</button>
+        <button id="params-copy" type="button" class="panel-btn">Copy JSON</button>
+      </div>
+      <textarea id="params-json" rows="2" readonly placeholder="held sliders as JSON"></textarea>
+      <div id="params-groups"></div>
+    </aside>
+  </div>
   <nav>
+    <button id="params-btn" type="button" class="panel-btn" aria-pressed="false" hidden>Parameters</button>
     <label>Clip <select id="clip"><option value="">(none)</option></select></label>
     <label>Expression <select id="expression"><option value="">(none)</option></select></label>
     <span class="sep"></span>
@@ -638,6 +688,18 @@ try {{
     for (const [pid, val] of paramVals.entries()) {{
       player.setParameter(pid, val);
     }}
+    return paramVals;
+  }};
+  const held = new Map();
+  const sliderOf = new Map();
+  // A toggle click is the later write: release held sliders on the parameters it changed.
+  const release = (pid, value) => {{
+    held.delete(pid);
+    const el = sliderOf.get(pid);
+    if (el) {{
+      el[0].value = String(value);
+      el[1].textContent = value.toFixed(2);
+    }}
   }};
   const syncButtons = () => {{
     enforceRequires();
@@ -653,6 +715,7 @@ try {{
     btn.textContent = t.label;
     btn.setAttribute("aria-pressed", "false");
     btn.onclick = () => {{
+      const before = new Map(activeState);
       const next = !activeState.get(t.id);
       if (next) {{
         const visited = new Set([t.id]);
@@ -680,14 +743,90 @@ try {{
       }}
       activeState.set(t.id, next);
       syncButtons();
-      applyParams();
+      const vals = applyParams();
+      for (const other of WEB_UI.toggles || []) {{
+        if (before.get(other.id) !== activeState.get(other.id)) release(other.parameter, vals.get(other.parameter));
+      }}
     }};
     buttons.push([btn, t]);
     togglesEl.appendChild(btn);
   }}
+  let autoMotion = true;
+  if (WEB_UI.sliders) {{
+    const cfg = WEB_UI.sliders === true ? {{}} : WEB_UI.sliders;
+    const hide = new Set(cfg.hide || []);
+    const custom = cfg.groups || {{}};
+    const customOf = new Map();
+    for (const [label, ids] of Object.entries(custom)) for (const id of ids) customOf.set(id, label);
+    const PREFIXES = ["Angle", "Eye", "Brow", "Mouth", "Body", "Hair"];
+    const groupOf = (id) => customOf.get(id) ?? PREFIXES.find((p) => id.replace(/^Param/, "").startsWith(p)) ?? "Other";
+    const ranges = player.parameterRanges().filter((r) => !hide.has(r.id));
+    const groupsEl = document.getElementById("params-groups");
+    const sliderEls = [];
+    for (const name of new Set([...Object.keys(custom), ...PREFIXES, "Other"])) {{
+      const inGroup = ranges.filter((r) => groupOf(r.id) === name);
+      if (inGroup.length === 0) continue;
+      const fieldset = document.createElement("fieldset");
+      const legend = document.createElement("legend");
+      legend.textContent = name;
+      fieldset.appendChild(legend);
+      for (const r of inGroup) {{
+        const row = document.createElement("label");
+        row.className = "slider";
+        const name = document.createElement("span");
+        name.textContent = r.id;
+        const input = document.createElement("input");
+        input.type = "range";
+        input.min = String(r.min);
+        input.max = String(r.max);
+        input.step = "any";
+        input.value = String(r.default);
+        input.dataset.param = r.id;
+        const out = document.createElement("output");
+        out.textContent = r.default.toFixed(2);
+        input.oninput = () => {{
+          const v = Number(input.value);
+          held.set(r.id, v);
+          out.textContent = v.toFixed(2);
+        }};
+        row.appendChild(name);
+        row.appendChild(input);
+        row.appendChild(out);
+        fieldset.appendChild(row);
+        sliderEls.push([input, out, r]);
+        sliderOf.set(r.id, [input, out]);
+      }}
+      groupsEl.appendChild(fieldset);
+    }}
+    const panel = document.getElementById("params");
+    const panelBtn = document.getElementById("params-btn");
+    const jsonEl = document.getElementById("params-json");
+    panelBtn.hidden = false;
+    panelBtn.onclick = () => {{
+      panel.hidden = !panel.hidden;
+      panelBtn.setAttribute("aria-pressed", panel.hidden ? "false" : "true");
+    }};
+    document.getElementById("params-reset").onclick = () => {{
+      held.clear();
+      for (const [input, out, r] of sliderEls) {{
+        input.value = String(r.default);
+        out.textContent = r.default.toFixed(2);
+      }}
+    }};
+    document.getElementById("auto-motion").onchange = (e) => {{
+      autoMotion = e.target.checked;
+      player.behaviors(autoMotion ? 7 : 0);
+    }};
+    document.getElementById("physics-reset").onclick = () => player.resetSimulation();
+    document.getElementById("params-copy").onclick = () => {{
+      jsonEl.value = JSON.stringify(Object.fromEntries(held));
+      globalThis.navigator?.clipboard?.writeText(jsonEl.value).catch(() => {{}});
+    }};
+  }}
   const origUpdate = player.update.bind(player);
   player.update = (dt) => {{
     applyParams();
+    for (const [id, v] of held) player.setParameter(id, v);
     origUpdate(dt);
   }};
 
@@ -696,12 +835,16 @@ try {{
     document.getElementById("advanced").onchange = (e) => player.setAdvanced(e.target.checked ? player.advancedFeatures : 0);
   }}
   canvas.onpointerdown = (e) => {{ document.getElementById("hit").textContent = player.hitTest(e.clientX, e.clientY) ?? ""; }};
-  document.getElementById("mouth").oninput = (e) => player.lipSync(Number(e.target.value));
+  document.getElementById("mouth").oninput = (e) => {{
+    player.lipSync(Number(e.target.value));
+    if (!autoMotion) player.behaviors(8);  // lipSync turns blink, breath and gaze back on
+  }};
   canvas.onpointermove = (e) => {{
     const r = canvas.getBoundingClientRect();
     player.lookAt(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2);
   }};
   canvas.onpointerleave = () => player.lookAt(0, 0);
+  globalThis.p2lPlayer = player;  // for verify_web.mjs --slider
   document.documentElement.dataset.p2lReady = "1";
 }} catch (e) {{
   document.getElementById("error").textContent = String(e) + (location.protocol === "file:" ? " (serve this folder over http)" : "");
@@ -909,30 +1052,45 @@ def validate_moc3_dir(moc3_dir: Path, *, require_vtube_json: bool = False) -> di
     return result
 
 
+# A deformer whose id exceeds the 64-byte .moc3 record is written under a truncated, unique id.
+# Nothing outside the .moc3 refers to deformers by id (physics, motions and expressions name
+# parameters and parts), so these are renames, not losses. Truncated parameter ids stay losses.
+_DEFORMER_RENAME_RE = re.compile(r"^Deformer change not representable: IdTruncated(AndDisambiguated)?\(")
+
+
 def summarize_export_losses(export_results: Mapping[str, Any]) -> dict[str, Any]:
-    """Summarize dropped and approximated compiler losses reported by PSD2Live exports."""
+    """Summarize dropped and approximated compiler losses reported by PSD2Live exports.
+
+    Truncated deformer ids are listed apart as ``renamed_deformers`` and do not count as dropped.
+    """
     total_dropped = 0
     total_approximated = 0
+    total_renamed = 0
     by_target: dict[str, dict[str, Any]] = {}
     for target, info in export_results.items():
         if not info.get("ok"):
             continue
         res = info.get("result")
         losses = res.get("losses", []) if isinstance(res, Mapping) else []
-        dropped_items = [item for item in losses if isinstance(item, Mapping) and item.get("handling") == "dropped"]
+        dropped_all = [item for item in losses if isinstance(item, Mapping) and item.get("handling") == "dropped"]
+        renamed = [item for item in dropped_all if _DEFORMER_RENAME_RE.match(str(item.get("note", "")))]
+        dropped_items = [item for item in dropped_all if item not in renamed]
         approx_count = sum(
             1 for item in losses if isinstance(item, Mapping) and item.get("handling") == "approximated"
         )
         total_dropped += len(dropped_items)
         total_approximated += approx_count
+        total_renamed += len(renamed)
         by_target[target] = {
             "dropped": len(dropped_items),
             "approximated": approx_count,
             "dropped_items": dropped_items,
+            "renamed_deformers": renamed,
         }
     return {
         "total_dropped": total_dropped,
         "total_approximated": total_approximated,
+        "total_renamed_deformers": total_renamed,
         "by_target": by_target,
     }
 
@@ -1738,12 +1896,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_val = sub.add_parser("validate-moc3", help="Validate exported .moc3 header and .model3.json")
     p_val.add_argument("moc3_dir", type=Path)
     p_val.add_argument("--json", action="store_true")
+
+    _load_nb3().add_subcommands(sub)
     return parser
+
+
+def _load_nb3() -> Any:
+    """Load nb3_parts.py from this script's folder (python -I leaves that folder off sys.path)."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    return importlib.import_module("nb3_parts")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.cmd.startswith("nb3-"):
+            return int(_load_nb3().run(args))
+
         if args.cmd == "recover-single":
             manifest = build_single_image_layout(
                 args.src_rgba,
@@ -1805,7 +1976,11 @@ def main(argv: list[str] | None = None) -> int:
         moc_ok = moc_val is None or bool(moc_val.get("ok"))
         vts_ok = vts_val is None or bool(vts_val.get("ok"))
         losses_ok = args.allow_export_losses or report.get("export_losses", {}).get("total_dropped", 0) == 0
-        return 0 if (all_exports_ok and moc_ok and vts_ok and losses_ok) else 1
+        # A physics output missing from the .moc3 is dead physics whatever the loss list says.
+        physics_ok = args.allow_export_losses or not any(
+            (val or {}).get("physics_unmatched_outputs") for val in (moc_val, vts_val)
+        )
+        return 0 if (all_exports_ok and moc_ok and vts_ok and losses_ok and physics_ok) else 1
     except (ValueError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
