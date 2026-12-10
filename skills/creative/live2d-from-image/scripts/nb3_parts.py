@@ -642,7 +642,7 @@ def part_looks(pm: dict[str, Any], part: dict[str, Any]) -> list[str]:
 
 def layer_variants(pm: dict[str, Any], part: dict[str, Any]) -> list[tuple[str, dict[str, Any] | None]]:
     """(id suffix, variant) per layer: the part's own variant (or none) for every look, one switch for
-    one look, ``@look`` per look."""
+    one look, ``-look`` per look."""
     looks = part_looks(pm, part)
     if len(looks) == len(pm["looks"]):
         return [("", part.get("variant"))]
@@ -652,7 +652,7 @@ def layer_variants(pm: dict[str, Any], part: dict[str, Any]) -> list[tuple[str, 
 
     if len(looks) == 1:
         return [("", switch(looks[0]))]
-    return [(f"@{name}", switch(name)) for name in looks]
+    return [(f"-{name}", switch(name)) for name in looks]  # PSD2Live layer ids allow [A-Za-z0-9_.:#-]
 
 
 def fit_colour(part: np.ndarray, source: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

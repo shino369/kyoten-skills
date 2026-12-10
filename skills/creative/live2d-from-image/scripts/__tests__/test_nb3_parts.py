@@ -835,8 +835,8 @@ def test_layer_variants_should_follow_the_looks_rule():
     assert variants(["c", "a", "b"]) == [("", None)]
     assert variants(["b"]) == [("", {"type": "switch", "parameter": "ParamLook", "switch_id": 1})]
     assert variants(["c", "a"]) == [
-        ("@a", {"type": "switch", "parameter": "ParamLook", "switch_id": 0}),
-        ("@c", {"type": "switch", "parameter": "ParamLook", "switch_id": 4}),
+        ("-a", {"type": "switch", "parameter": "ParamLook", "switch_id": 0}),
+        ("-c", {"type": "switch", "parameter": "ParamLook", "switch_id": 4}),
     ]
 
 
@@ -999,10 +999,11 @@ def test_import_should_write_looks_as_switch_variants_and_reproject_per_look(tmp
     assert ids == [
         ("body", None),
         ("top", {"type": "switch", "parameter": "ParamLook", "switch_id": 0}),
-        ("skirt@b", {"type": "switch", "parameter": "ParamLook", "switch_id": 1}),
-        ("skirt@c", {"type": "switch", "parameter": "ParamLook", "switch_id": 2}),
+        ("skirt-b", {"type": "switch", "parameter": "ParamLook", "switch_id": 1}),
+        ("skirt-c", {"type": "switch", "parameter": "ParamLook", "switch_id": 2}),
     ]
-    assert report["parts"]["skirt"]["layers"] == ["skirt@b", "skirt@c"]
+    assert report["parts"]["skirt"]["layers"] == ["skirt-b", "skirt-c"]
+    assert all(re.fullmatch(r"[A-Za-z0-9_.:#-]{1,96}", lay["id"]) for lay in layout["layers"])  # PSD2Live layer ids
     assert "group" not in layout["layers"][0] and "tags" not in layout["layers"][0]
     body = np.array(Image.open(out / layout["layers"][0]["image"]["path"]))
     left, top = int(layout["layers"][0]["rect"]["left"]), int(layout["layers"][0]["rect"]["top"])

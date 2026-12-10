@@ -208,7 +208,7 @@ keys. Edit the template into `parts_map.json`:
 - Look sources are paths relative to the map file. All must have the size of the `canvas` look.
 - `looks` on a part lists the looks it belongs to (default: all). A part in one look becomes a
   `switch` variant on `look_parameter` with that look's `switch_id`; a part in two of three looks
-  is written once per look as `id@look`.
+  is written once per look as `id-look` (PSD2Live layer ids allow letters, digits, and `_.:#-`).
 - `register`: `"canvas"` (default, §4), `"none"` (the input is already on the layout canvas), or
   `{"anchors": …}`: two points on the part and the same two points on the source, such as the eye
   centres read off the contact sheet.
