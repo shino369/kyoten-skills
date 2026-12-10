@@ -107,6 +107,7 @@ def test_should_fill_defaults_and_resolve_sources_when_map_is_valid(tmp_path):
         "split": None,
         "reproject": True,
         "check": True,
+        "layout": True,
     }
     assert hair["looks"] == ["a"]
     assert hair["group"] == "" and hair["tags"] == []
@@ -233,6 +234,7 @@ def _mutations():
         ("split", setter(["parts", 0, "split"], "tb"), "parts[0].split"),
         ("reproject", setter(["parts", 0, "reproject"], "yes"), "parts[0].reproject"),
         ("check", setter(["parts", 0, "check"], 1), "parts[0].check"),
+        ("layout", setter(["parts", 0, "layout"], "no"), "parts[0].layout"),
     ]
 
 
@@ -457,7 +459,7 @@ def _pm(parts: list[dict], canvas=(200, 300), looks=None) -> dict:
     full = []
     for p in parts:
         full.append({"group": "", "tags": [], "looks": None, "register": "canvas", "split": None,
-                     "reproject": True, "check": True, **p})
+                     "reproject": True, "check": True, "layout": True, **p})
     return {"name": "hero", "canvas": "a", "canvas_size": canvas, "looks": looks or {"a": {}, "b": {}},
             "look_parameter": "ParamOutfit", "face_midline_x": None, "parts": full}
 
@@ -1013,6 +1015,25 @@ def test_import_should_leave_unchecked_parts_out_of_composite_and_occluders(tmp_
     assert report["looks"]["a"]["iou"] == pytest.approx(1.0) and report["ok"] is True
     saved = np.array(Image.open(tmp_path / "out" / "parts" / "02_mouth_open.png"))
     assert tuple(saved[8, 8, :3]) == (255, 0, 0)
+
+
+def test_import_should_let_a_source_only_part_cover_without_writing_it(tmp_path):
+    pm, inputs, source = _body_hair_scene(tmp_path)
+    data = json.loads((tmp_path / "parts_map.json").read_text(encoding="utf-8"))
+    data["parts"][1]["layout"] = False  # e.g. a closed mouth that a live open mouth replaces
+    pm = nb.load_parts_map(_write_map(tmp_path, data))
+    out = tmp_path / "out"
+
+    report = nb.import_parts(pm, inputs, out)
+
+    assert report["ok"] is True and report["looks"]["a"]["iou"] == pytest.approx(1.0)
+    assert report["parts"]["hair"]["layers"] == []
+    assert report["parts"]["body"]["visible_fraction"] == pytest.approx(7200 / 9600)
+    layout = json.loads((out / "layout.json").read_text(encoding="utf-8"))
+    assert [lay["id"] for lay in layout["layers"]] == ["body"]
+    assert [g["path"] for g in layout["groups"]] == ["body"]
+    body = np.array(Image.open(out / "parts" / "00_body.png"))
+    assert np.abs(body[50 - 22, 50 - 12, :3].astype(int) - _texture(W, H)[50, 50, :3]).max() <= 2  # not the hair
 
 
 def test_import_should_keep_nb3_pixels_on_parts_with_reproject_off(tmp_path):

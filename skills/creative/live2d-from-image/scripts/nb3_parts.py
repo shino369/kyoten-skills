@@ -64,7 +64,7 @@ QA_PANEL_H = 1000
 
 _TOP_KEYS = {"format", "version", "name", "canvas", "looks", "look_parameter", "face_midline_x", "parts", "inputs"}
 _LOOK_KEYS = {"source", "switch_id"}
-_PART_KEYS = {"input", "id", "group", "tags", "looks", "register", "split", "reproject", "check"}
+_PART_KEYS = {"input", "id", "group", "tags", "looks", "register", "split", "reproject", "check", "layout"}
 
 
 @dataclass
@@ -177,7 +177,7 @@ def _parse_part(raw: Any, i: int, looks: dict[str, Any], seen: set[str]) -> dict
     if split not in (None, "lr"):
         _fail(f"{where}.split", 'must be "lr" or absent')
     flags = {}
-    for key in ("reproject", "check"):
+    for key in ("reproject", "check", "layout"):
         val = raw.get(key, True)
         if not isinstance(val, bool):
             _fail(f"{where}.{key}", "must be true or false")
@@ -192,6 +192,7 @@ def _parse_part(raw: Any, i: int, looks: dict[str, Any], seen: set[str]) -> dict
         "split": split,
         "reproject": flags["reproject"],
         "check": flags["check"],
+        "layout": flags["layout"],
     }
 
 
@@ -577,7 +578,9 @@ def register_parts(
 # Each part is warped onto the layout canvas and kept as an RGBA crop. Per look, a part's
 # occluder is everything later parts of that look cover; its visible pixels are the rest.
 # Parts with ``check: false`` (such as an open mouth the source does not show) are not in the
-# source, so they are left out of the look composites, the occluders, and every check.
+# source, so they are left out of the look composites, the occluders, and every check. Parts with
+# ``layout: false`` (a closed mouth that a live open mouth replaces) are the opposite: they are in
+# the source and cover what is under them, but are not written to layout.json.
 
 
 @dataclass
@@ -897,6 +900,9 @@ def import_parts(
     parts_dir.mkdir(parents=True, exist_ok=True)
     for p in placed:
         pid = p.part["id"]
+        if not p.part["layout"]:  # in the source only: it covers what is under it, but is not a layer
+            parts[pid]["layers"] = []
+            continue
         pieces = [("", None, p.image, p.box)]
         if p.part["split"]:
             pieces, cut = _split_lr(p, midline)

@@ -150,6 +150,10 @@ keys. Edit the template into `parts_map.json`:
 - `check: false`: the part is not in the source (an open mouth, a closed eye). It is registered and
   written, but left out of the look composite, the occluders, colour match, re-projection, and
   every check. `reproject: false` keeps NB3's pixels on a part that is checked.
+- `layout: false`: the opposite. The part is in the source and covers what is under it, but is not
+  written to `layout.json`. A Method A mouth needs both: the closed mouth with `layout: false` (so
+  the face base under it keeps NB3's skin instead of a re-projected closed mouth), and the open
+  mouth, tagged `["mouth", "open"]`, with `check: false` and `reproject: false`.
 - `tags` and `group` pass through to `layout.json` ([PSD2Live semantic tags](https://github.com/tsunehimatoi/psd2live/blob/main/docs/en/spec/PSD_LAYER_SPEC.md#semantic-tags)).
 
 ## 4. `l2d nb3-import`
