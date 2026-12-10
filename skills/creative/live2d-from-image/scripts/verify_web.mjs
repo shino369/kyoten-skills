@@ -84,16 +84,34 @@ export function createStaticServer(rootDir) {
   });
 }
 
+const SLIDER_RE = /^([A-Za-z][A-Za-z0-9_]*)=(.+)$/;
+const SLIDER_TOLERANCE = 1e-3;
+
+/**
+ * Parse one `--slider <ParamId>=<value>` argument.
+ * @param {string} val
+ * @returns {{ id: string, value: number }}
+ */
+function parseSlider(val) {
+  const match = SLIDER_RE.exec(val);
+  const value = match ? Number(match[2]) : NaN;
+  if (!match || !Number.isFinite(value)) {
+    throw new Error(`--slider must be <ParamId>=<number>, got ${val}`);
+  }
+  return { id: match[1], value };
+}
+
 /**
  * Parse CLI arguments for verify_web.mjs.
  * @param {string[]} argv
  */
 export function parseArgs(argv) {
-  /** @type {{ dir: string, expression: string | null, toggles: string[], screenshot: string | null, channel: string | null, timeout: number, json: boolean }} */
+  /** @type {{ dir: string, expression: string | null, toggles: string[], sliders: { id: string, value: number }[], screenshot: string | null, channel: string | null, timeout: number, json: boolean }} */
   const opts = {
     dir: '',
     expression: null,
     toggles: [],
+    sliders: [],
     screenshot: null,
     channel: null,
     timeout: 15000,
@@ -110,6 +128,7 @@ export function parseArgs(argv) {
       arg === '--dir' ||
       arg === '--expression' ||
       arg === '--toggle' ||
+      arg === '--slider' ||
       arg === '--screenshot' ||
       arg === '--channel' ||
       arg === '--timeout'
@@ -122,6 +141,7 @@ export function parseArgs(argv) {
       if (arg === '--dir') opts.dir = val;
       else if (arg === '--expression') opts.expression = val;
       else if (arg === '--toggle') opts.toggles.push(val);
+      else if (arg === '--slider') opts.sliders.push(parseSlider(val));
       else if (arg === '--screenshot') opts.screenshot = val;
       else if (arg === '--channel') opts.channel = val;
       else {
@@ -158,7 +178,9 @@ async function defaultLoadPlaywright() {
 
 /**
  * Smoke-test a PSD2Live export_web viewer in headless Chromium/Chrome.
- * @param {{ dir: string, expression?: string | null, toggles?: string[], screenshot?: string | null, channel?: string | null, timeout?: number }} options
+ * Each `sliders` entry is set through the viewer's Parameters panel and read back with
+ * `parameterValues()` after the viewer has run frames.
+ * @param {{ dir: string, expression?: string | null, toggles?: string[], sliders?: { id: string, value: number }[], screenshot?: string | null, channel?: string | null, timeout?: number }} options
  * @param {{ loadPlaywright?: () => Promise<{ chromium: { launch: (opts: object) => Promise<any> } }> }} [deps]
  */
 export async function verifyWebViewer(options, deps = {}) {
@@ -219,6 +241,9 @@ export async function verifyWebViewer(options, deps = {}) {
     );
 
     const requestedToggles = options.toggles ?? [];
+    const requestedSliders = options.sliders ?? [];
+    /** @type {string[]} */
+    const missingSliders = [];
     const initialErrorText = ((await page.textContent('#error')) || '').trim();
     if (initialErrorText.length === 0 && errors.length === 0) {
       if (options.expression) {
@@ -231,6 +256,25 @@ export async function verifyWebViewer(options, deps = {}) {
           })
           .first()
           .click({ timeout });
+      }
+      if (requestedSliders.length > 0) {
+        // Gaze, blink and breathing act on top of held sliders (angles, eyes): turn them off.
+        await page.$$eval('#auto-motion', (els) => {
+          if (els.length > 0 && els[0].checked) els[0].click();
+        });
+      }
+      for (const slider of requestedSliders) {
+        const found = await page.$$eval(
+          `#params input[data-param="${slider.id}"]`,
+          (els, value) => {
+            if (els.length === 0) return false;
+            els[0].value = String(value);
+            els[0].dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+          },
+          slider.value
+        );
+        if (!found) missingSliders.push(slider.id);
       }
 
       await page.mouse.move(1080, 360);
@@ -246,6 +290,30 @@ export async function verifyWebViewer(options, deps = {}) {
       (label) => !activeToggles.includes(label)
     );
     const errorText = ((await page.textContent('#error')) || '').trim();
+    const sliderValues =
+      requestedSliders.length === 0
+        ? []
+        : await page.evaluate(
+            (ids) => {
+              const player = globalThis.p2lPlayer;
+              if (!player) return null;
+              const current = player.parameterValues();
+              return ids.map((id) => {
+                const i = player.parameters.indexOf(id);
+                return i >= 0 ? current[i] : null;
+              });
+            },
+            requestedSliders.map((s) => s.id)
+          );
+    const sliders = requestedSliders.map((s, i) => {
+      const actual = sliderValues ? sliderValues[i] : null;
+      return {
+        id: s.id,
+        requested: s.value,
+        actual,
+        ok: actual !== null && Math.abs(actual - s.value) <= SLIDER_TOLERANCE,
+      };
+    });
 
     if (options.screenshot) {
       await page.screenshot({ path: path.resolve(options.screenshot) });
@@ -254,7 +322,9 @@ export async function verifyWebViewer(options, deps = {}) {
     const ok =
       errors.length === 0 &&
       errorText.length === 0 &&
-      missingToggles.length === 0;
+      missingToggles.length === 0 &&
+      missingSliders.length === 0 &&
+      sliders.every((s) => s.ok);
     return {
       ok,
       url,
@@ -262,6 +332,8 @@ export async function verifyWebViewer(options, deps = {}) {
       toggles,
       activeToggles,
       missingToggles,
+      sliders,
+      missingSliders,
       errorText,
       errors,
       screenshot: options.screenshot ? path.resolve(options.screenshot) : null,
@@ -289,7 +361,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       log(JSON.stringify(res, null, 2));
     } else {
       log(
-        `${res.ok ? 'PASS' : 'FAIL'} | expressions=${res.expressions.length} toggles=${res.toggles.length} active=[${res.activeToggles.join(', ')}] errors=${res.errors.length}`
+        `${res.ok ? 'PASS' : 'FAIL'} | expressions=${res.expressions.length} toggles=${res.toggles.length} active=[${res.activeToggles.join(', ')}] sliders=${res.sliders.filter((s) => s.ok).length}/${res.sliders.length} errors=${res.errors.length}`
       );
     }
     return res.ok ? 0 : 1;

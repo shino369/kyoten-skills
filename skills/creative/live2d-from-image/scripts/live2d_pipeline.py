@@ -557,8 +557,29 @@ def build_single_image_layout(
 # ---------- Web viewer upgrade & MOC3 validation ----------
 
 
+def _check_slider_config(sliders: Any) -> None:
+    """``web_ui.sliders``: absent, a bool, or {"groups": {label: [ids]}, "hide": [ids]}."""
+    if sliders is None or isinstance(sliders, bool):
+        return
+    if not isinstance(sliders, dict) or set(sliders) - {"groups", "hide"}:
+        raise ValueError('web_ui.sliders must be true or {"groups": {...}, "hide": [...]}')
+    groups = sliders.get("groups", {})
+    if not isinstance(groups, dict) or not all(
+        isinstance(ids, list) and all(isinstance(i, str) for i in ids) for ids in groups.values()
+    ):
+        raise ValueError("web_ui.sliders.groups must map a label to a list of parameter ids")
+    hide = sliders.get("hide", [])
+    if not isinstance(hide, list) or not all(isinstance(i, str) for i in hide):
+        raise ValueError("web_ui.sliders.hide must be a list of parameter ids")
+
+
 def build_web_viewer_html(web_ui: Mapping[str, Any]) -> str:
-    """Build export_web/index.html with independent ON/OFF prop/pose toggles."""
+    """Build export_web/index.html with independent ON/OFF prop/pose toggles.
+
+    ``web_ui.sliders`` adds a Parameters side panel: one held slider per runtime parameter,
+    grouped by id prefix, with Auto motion, Physics reset, Reset and Copy JSON.
+    """
+    _check_slider_config(web_ui.get("sliders"))
     title = html.escape(str(web_ui.get("title", "Live2D Viewer")))
     cfg_json = (
         json.dumps(dict(web_ui), ensure_ascii=False)
@@ -576,7 +597,15 @@ def build_web_viewer_html(web_ui: Mapping[str, Any]) -> str:
 <style>
   html, body {{ margin: 0; height: 100%; background: #f4f4f4; font: 14px system-ui, sans-serif; color: #222; }}
   main {{ display: flex; flex-direction: column; height: 100%; }}
-  canvas {{ flex: 1; width: 100%; min-height: 0; touch-action: none; }}
+  .stage-row {{ flex: 1; display: flex; min-height: 0; }}
+  canvas {{ flex: 1; width: 100%; min-width: 0; min-height: 0; touch-action: none; }}
+  #params {{ width: 320px; overflow-y: auto; padding: 8px 10px; border-left: 1px solid #ddd; background: #fafafa; }}
+  #params[hidden] {{ display: none; }}
+  .params-bar {{ display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }}
+  #params-json {{ width: 100%; box-sizing: border-box; font: 12px ui-monospace, monospace; }}
+  #params fieldset {{ border: 1px solid #ddd; border-radius: 6px; margin: 6px 0; padding: 4px 8px; }}
+  .slider {{ display: grid; grid-template-columns: 1fr 120px 44px; gap: 6px; align-items: center; font-size: 12px; }}
+  .slider span {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
   nav {{ display: flex; gap: 10px 14px; align-items: center; padding: 8px 12px; flex-wrap: wrap; border-top: 1px solid #ddd; background: #fafafa; }}
   .toggles {{ display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }}
   .toggle-btn {{ padding: 4px 10px; border: 1px solid #bbb; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; color: #222; }}
@@ -587,8 +616,21 @@ def build_web_viewer_html(web_ui: Mapping[str, Any]) -> str:
 </head>
 <body>
 <main>
-  <canvas id="stage"></canvas>
+  <div class="stage-row">
+    <canvas id="stage"></canvas>
+    <aside id="params" hidden>
+      <div class="params-bar">
+        <label><input id="auto-motion" type="checkbox" checked> Auto motion</label>
+        <button id="physics-reset" type="button" class="toggle-btn">Physics reset</button>
+        <button id="params-reset" type="button" class="toggle-btn">Reset</button>
+        <button id="params-copy" type="button" class="toggle-btn">Copy JSON</button>
+      </div>
+      <textarea id="params-json" rows="2" readonly placeholder="held sliders as JSON"></textarea>
+      <div id="params-groups"></div>
+    </aside>
+  </div>
   <nav>
+    <button id="params-btn" type="button" class="toggle-btn" aria-pressed="false" hidden>Parameters</button>
     <label>Clip <select id="clip"><option value="">(none)</option></select></label>
     <label>Expression <select id="expression"><option value="">(none)</option></select></label>
     <span class="sep"></span>
@@ -692,9 +734,82 @@ try {{
     buttons.push([btn, t]);
     togglesEl.appendChild(btn);
   }}
+  const held = new Map();
+  let autoMotion = true;
+  if (WEB_UI.sliders) {{
+    const cfg = WEB_UI.sliders === true ? {{}} : WEB_UI.sliders;
+    const hide = new Set(cfg.hide || []);
+    const custom = cfg.groups || {{}};
+    const customOf = new Map();
+    for (const [label, ids] of Object.entries(custom)) for (const id of ids) customOf.set(id, label);
+    const PREFIXES = ["Angle", "Eye", "Brow", "Mouth", "Body", "Hair"];
+    const groupOf = (id) => customOf.get(id) ?? PREFIXES.find((p) => id.replace(/^Param/, "").startsWith(p)) ?? "Other";
+    const ranges = player.parameterRanges().filter((r) => !hide.has(r.id));
+    const groupsEl = document.getElementById("params-groups");
+    const sliderEls = [];
+    for (const name of new Set([...Object.keys(custom), ...PREFIXES, "Other"])) {{
+      const inGroup = ranges.filter((r) => groupOf(r.id) === name);
+      if (inGroup.length === 0) continue;
+      const fieldset = document.createElement("fieldset");
+      const legend = document.createElement("legend");
+      legend.textContent = name;
+      fieldset.appendChild(legend);
+      for (const r of inGroup) {{
+        const row = document.createElement("label");
+        row.className = "slider";
+        const name = document.createElement("span");
+        name.textContent = r.id;
+        const input = document.createElement("input");
+        input.type = "range";
+        input.min = String(r.min);
+        input.max = String(r.max);
+        input.step = "any";
+        input.value = String(r.default);
+        input.dataset.param = r.id;
+        const out = document.createElement("output");
+        out.textContent = r.default.toFixed(2);
+        input.oninput = () => {{
+          const v = Number(input.value);
+          held.set(r.id, v);
+          out.textContent = v.toFixed(2);
+        }};
+        row.appendChild(name);
+        row.appendChild(input);
+        row.appendChild(out);
+        fieldset.appendChild(row);
+        sliderEls.push([input, out, r]);
+      }}
+      groupsEl.appendChild(fieldset);
+    }}
+    const panel = document.getElementById("params");
+    const panelBtn = document.getElementById("params-btn");
+    const jsonEl = document.getElementById("params-json");
+    panelBtn.hidden = false;
+    panelBtn.onclick = () => {{
+      panel.hidden = !panel.hidden;
+      panelBtn.setAttribute("aria-pressed", panel.hidden ? "false" : "true");
+    }};
+    document.getElementById("params-reset").onclick = () => {{
+      held.clear();
+      for (const [input, out, r] of sliderEls) {{
+        input.value = String(r.default);
+        out.textContent = r.default.toFixed(2);
+      }}
+    }};
+    document.getElementById("auto-motion").onchange = (e) => {{
+      autoMotion = e.target.checked;
+      player.behaviors(autoMotion ? 7 : 0);
+    }};
+    document.getElementById("physics-reset").onclick = () => player.resetSimulation();
+    document.getElementById("params-copy").onclick = () => {{
+      jsonEl.value = JSON.stringify(Object.fromEntries(held));
+      globalThis.navigator?.clipboard?.writeText(jsonEl.value).catch(() => {{}});
+    }};
+  }}
   const origUpdate = player.update.bind(player);
   player.update = (dt) => {{
     applyParams();
+    for (const [id, v] of held) player.setParameter(id, v);
     origUpdate(dt);
   }};
 
@@ -703,12 +818,16 @@ try {{
     document.getElementById("advanced").onchange = (e) => player.setAdvanced(e.target.checked ? player.advancedFeatures : 0);
   }}
   canvas.onpointerdown = (e) => {{ document.getElementById("hit").textContent = player.hitTest(e.clientX, e.clientY) ?? ""; }};
-  document.getElementById("mouth").oninput = (e) => player.lipSync(Number(e.target.value));
+  document.getElementById("mouth").oninput = (e) => {{
+    player.lipSync(Number(e.target.value));
+    if (!autoMotion) player.behaviors(8);  // lipSync turns blink, breath and gaze back on
+  }};
   canvas.onpointermove = (e) => {{
     const r = canvas.getBoundingClientRect();
     player.lookAt(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2);
   }};
   canvas.onpointerleave = () => player.lookAt(0, 0);
+  globalThis.p2lPlayer = player;  // for verify_web.mjs --slider
   document.documentElement.dataset.p2lReady = "1";
 }} catch (e) {{
   document.getElementById("error").textContent = String(e) + (location.protocol === "file:" ? " (serve this folder over http)" : "");

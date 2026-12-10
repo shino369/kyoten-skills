@@ -38,6 +38,8 @@ function makeFakePlaywright({
   exprOptions = ['', 'exp_smile'],
   toggleLabels = ['Headdress OFF', 'Sketchbook'],
   activeToggles = ['Headdress OFF'],
+  sliderIds = [],
+  autoMotion = 'on',
 } = {}) {
   const actions = [];
   const listeners = {};
@@ -61,10 +63,36 @@ function makeFakePlaywright({
     async waitForTimeout(ms) {
       actions.push(['waitForTimeout', ms]);
     },
-    async $$eval(selector, fn) {
+    async $$eval(selector, fn, arg) {
       actions.push(['$$eval', selector]);
       if (selector === '#expression option') {
         return fn(exprOptions.map((value) => ({ value })));
+      }
+      if (selector === '#auto-motion') {
+        if (autoMotion === 'missing') return fn([]);
+        return fn([
+          {
+            checked: autoMotion === 'on',
+            click() {
+              this.checked = !this.checked;
+              actions.push(['auto-motion', this.checked]);
+            },
+          },
+        ]);
+      }
+      if (selector.startsWith('#params input')) {
+        const id = selector.match(/data-param="([^"]+)"/)[1];
+        const els = sliderIds.includes(id)
+          ? [
+              {
+                value: '',
+                dispatchEvent(e) {
+                  actions.push(['slider', id, this.value, e.type, e.bubbles]);
+                },
+              },
+            ]
+          : [];
+        return fn(els, arg);
       }
       const fakeBtns = toggleLabels.map((textContent) => ({
         textContent,
@@ -101,6 +129,10 @@ function makeFakePlaywright({
     async screenshot(opts) {
       actions.push(['screenshot', opts.path]);
     },
+    async evaluate(fn, arg) {
+      actions.push(['evaluate', arg]);
+      return fn(arg);
+    },
   };
   let closed = false;
   const browser = {
@@ -123,6 +155,148 @@ function makeFakePlaywright({
     isClosed: () => closed,
     loadPlaywright: async () => ({ chromium }),
   };
+}
+
+const SCRIPTS_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..'
+);
+
+/**
+ * Run `live2d_pipeline.py patch-web` with `cfg`; return the HTML and its module script.
+ * @param {string} dir
+ * @param {object} cfg
+ */
+function patchViewer(dir, cfg) {
+  const cfgPath = path.join(dir, 'web_ui.json');
+  const htmlPath = path.join(dir, 'index.html');
+  fs.writeFileSync(cfgPath, JSON.stringify(cfg));
+  execFileSync(
+    'uv',
+    [
+      'run',
+      '--quiet',
+      '--python',
+      '3.12',
+      '--with',
+      'pillow',
+      '--with',
+      'numpy',
+      '--with',
+      'scipy',
+      'python',
+      '-I',
+      path.join(SCRIPTS_DIR, 'live2d_pipeline.py'),
+      'patch-web',
+      htmlPath,
+      '--config',
+      cfgPath,
+    ],
+    { stdio: 'pipe' }
+  );
+  const htmlText = fs.readFileSync(htmlPath, 'utf8');
+  const match = htmlText.match(/<script type="module">([\s\S]*?)<\/script>/);
+  return { htmlText, script: match ? match[1] : null };
+}
+
+/** A minimal element with only what the generated viewer touches. */
+function makeEl(tag) {
+  const attrs = {};
+  return {
+    tag,
+    options: [],
+    children: [],
+    textContent: '',
+    value: '',
+    hidden: false,
+    dataset: {},
+    add(opt) {
+      this.options.push(opt);
+    },
+    appendChild(ch) {
+      this.children.push(ch);
+    },
+    setAttribute(k, v) {
+      attrs[k] = String(v);
+    },
+    getAttribute(k) {
+      return attrs[k];
+    },
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: 100, height: 100 };
+    },
+  };
+}
+
+const VIEWER_IDS = [
+  'stage',
+  'clip',
+  'expression',
+  'toggles',
+  'mouth',
+  'advanced-label',
+  'advanced',
+  'hit',
+  'error',
+  'params-btn',
+  'params',
+  'auto-motion',
+  'params-reset',
+  'physics-reset',
+  'params-copy',
+  'params-json',
+  'params-groups',
+];
+// Elements the generated HTML marks `hidden`
+const HIDDEN_IDS = new Set(['params', 'params-btn', 'advanced-label']);
+
+/**
+ * Execute the viewer module against a stub p2l.js and a minimal DOM.
+ * Call `restore()` when done: handlers may read the globals later.
+ * @param {string} dir
+ * @param {string} script
+ * @param {string} stubSource
+ */
+async function runViewer(dir, script, stubSource) {
+  fs.writeFileSync(path.join(dir, 'p2l.js'), stubSource);
+  const entry = path.join(dir, 'viewer_module.mjs');
+  fs.writeFileSync(entry, script);
+  const byId = Object.fromEntries(
+    VIEWER_IDS.map((id) => [id, { ...makeEl(id), hidden: HIDDEN_IDS.has(id) }])
+  );
+  const doc = {
+    documentElement: { dataset: {} },
+    getElementById: (id) => byId[id],
+    createElement: (tag) => makeEl(tag),
+  };
+  const saved = {
+    document: globalThis.document,
+    Option: globalThis.Option,
+    location: globalThis.location,
+  };
+  const restore = () => {
+    Object.assign(globalThis, saved);
+    delete globalThis.p2lPlayer;
+  };
+  globalThis.document = doc;
+  globalThis.Option = function Option(text, value) {
+    return { text, value };
+  };
+  globalThis.location = { protocol: 'http:' };
+  try {
+    await import(`${pathToFileURL(entry).href}?t=${Date.now()}`);
+    const stub = await import(pathToFileURL(path.join(dir, 'p2l.js')).href);
+    return { byId, doc, stub, restore };
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
+function makeViewerDir(prefix) {
+  // realpath: on macOS os.tmpdir() is under the /var -> /private/var symlink, and the viewer's
+  // relative ./p2l.js import would otherwise load as a second module instance.
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
 describe('verify_web', () => {
@@ -250,17 +424,36 @@ describe('verify_web', () => {
       'chrome',
       '--timeout',
       '8000',
+      '--slider',
+      'ParamAngleX=-12.5',
+      '--slider',
+      'ParamOutfit=1',
       '--json',
     ]);
     expect(parsed).toEqual({
       dir: './web',
       expression: 'exp_cry',
       toggles: ['Headdress OFF', 'Sketchbook'],
+      sliders: [
+        { id: 'ParamAngleX', value: -12.5 },
+        { id: 'ParamOutfit', value: 1 },
+      ],
       screenshot: 'out.png',
       channel: 'chrome',
       timeout: 8000,
       json: true,
     });
+    for (const bad of [
+      'ParamX',
+      'ParamX=',
+      'ParamX=abc',
+      '9X=1',
+      'Param X=1',
+    ]) {
+      expect(() => parseArgs(['--dir', './web', '--slider', bad])).toThrow(
+        '--slider'
+      );
+    }
 
     expect(() => parseArgs([])).toThrow('--dir');
     expect(() => parseArgs(['--dir'])).toThrow('Missing value');
@@ -388,6 +581,98 @@ describe('verify_web', () => {
     ).rejects.toThrow('launch failed');
   });
 
+  test('verifyWebViewer moves sliders and checks parameterValues after a frame', async () => {
+    const dir = makeTempWebDir();
+    tempDirs.push(dir);
+    const pw = makeFakePlaywright({
+      sliderIds: ['ParamAngleX', 'ParamEyeLOpen'],
+    });
+    globalThis.p2lPlayer = {
+      parameters: ['ParamAngleX', 'ParamEyeLOpen'],
+      parameterValues: () => [10.0004, 0],
+    };
+    try {
+      const res = await verifyWebViewer(
+        {
+          dir,
+          sliders: [
+            { id: 'ParamAngleX', value: 10 },
+            { id: 'ParamEyeLOpen', value: 0.5 },
+            { id: 'ParamNope', value: 1 },
+          ],
+        },
+        { loadPlaywright: pw.loadPlaywright }
+      );
+
+      expect(res.ok).toBe(false);
+      expect(res.missingSliders).toEqual(['ParamNope']);
+      expect(res.sliders).toEqual([
+        { id: 'ParamAngleX', requested: 10, actual: 10.0004, ok: true },
+        { id: 'ParamEyeLOpen', requested: 0.5, actual: 0, ok: false },
+        { id: 'ParamNope', requested: 1, actual: null, ok: false },
+      ]);
+      expect(pw.actions).toContainEqual([
+        'slider',
+        'ParamAngleX',
+        '10',
+        'input',
+        true,
+      ]);
+      // Gaze, blink and breathing would override held angle sliders: Auto motion goes off first
+      expect(pw.actions).toContainEqual(['auto-motion', false]);
+      expect(
+        pw.actions.findIndex((a) => a[0] === 'auto-motion') <
+          pw.actions.findIndex((a) => a[0] === 'slider')
+      ).toBe(true);
+      expect(
+        pw.actions.findIndex((a) => a[0] === 'evaluate') >
+          pw.actions.findIndex((a) => a[0] === 'mouse.move')
+      ).toBe(true);
+
+      const resOk = await verifyWebViewer(
+        { dir, sliders: [{ id: 'ParamAngleX', value: 10 }] },
+        {
+          loadPlaywright: makeFakePlaywright({ sliderIds: ['ParamAngleX'] })
+            .loadPlaywright,
+        }
+      );
+      expect(resOk.ok).toBe(true);
+      for (const autoMotion of ['off', 'missing']) {
+        const pwAuto = makeFakePlaywright({
+          sliderIds: ['ParamAngleX'],
+          autoMotion,
+        });
+        const resAuto = await verifyWebViewer(
+          { dir, sliders: [{ id: 'ParamAngleX', value: 10 }] },
+          { loadPlaywright: pwAuto.loadPlaywright }
+        );
+        expect(resAuto.ok).toBe(true);
+        expect(pwAuto.actions.some((a) => a[0] === 'auto-motion')).toBe(false);
+      }
+      const logs = [];
+      const code = await main(['--dir', dir, '--slider', 'ParamAngleX=10'], {
+        loadPlaywright: makeFakePlaywright({ sliderIds: ['ParamAngleX'] })
+          .loadPlaywright,
+        log: (m) => logs.push(m),
+      });
+      expect(code).toBe(0);
+      expect(logs[0]).toContain('sliders=1/1');
+
+      delete globalThis.p2lPlayer;
+      const resNoPlayer = await verifyWebViewer(
+        { dir, sliders: [{ id: 'ParamAngleX', value: 10 }] },
+        {
+          loadPlaywright: makeFakePlaywright({ sliderIds: ['ParamAngleX'] })
+            .loadPlaywright,
+        }
+      );
+      expect(resNoPlayer.ok).toBe(false);
+      expect(resNoPlayer.sliders[0].actual).toBeNull();
+    } finally {
+      delete globalThis.p2lPlayer;
+    }
+  });
+
   test('main handles JSON output, human output, failed QA, and bad args', async () => {
     const dir = makeTempWebDir();
     tempDirs.push(dir);
@@ -411,6 +696,7 @@ describe('verify_web', () => {
     });
     expect(codePass).toBe(0);
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('PASS'));
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('sliders=0/0'));
 
     const pwFail = makeFakePlaywright({ consoleErrors: ['bad'] });
     const code2 = await main(['--dir', dir], {
@@ -429,95 +715,53 @@ describe('verify_web', () => {
   });
 
   test('patched viewer HTML drives stub P2LPlayer toggles, exclusive_group, and transitive requires (F8)', async () => {
-    // realpath: on macOS os.tmpdir() is under the /var -> /private/var symlink, and the viewer's
-    // relative ./p2l.js import would otherwise load as a second module instance.
-    const dir = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), 'live2d-viewer-int-'))
-    );
+    const dir = makeViewerDir('live2d-viewer-int-');
     tempDirs.push(dir);
-    const scriptsDir = path.resolve(
-      path.dirname(fileURLToPath(import.meta.url)),
-      '..'
-    );
-    const pyScript = path.join(scriptsDir, 'live2d_pipeline.py');
-    const cfgPath = path.join(dir, 'web_ui.json');
-    const htmlPath = path.join(dir, 'index.html');
-    fs.writeFileSync(
-      cfgPath,
-      JSON.stringify({
-        title: 'Stub <!--<script> Viewer',
-        prop_expression_ids: ['exp_hat_off', 'exp_book'],
-        toggles: [
-          {
-            id: 'hat_off',
-            label: 'Headdress OFF',
-            parameter: 'ParamHeaddress',
-            on_value: 0,
-            off_value: 1,
-          },
-          {
-            id: 'book',
-            label: 'Sketchbook',
-            parameter: 'ParamArmPose',
-            on_value: 3,
-            off_value: 0,
-            exclusive_group: 'arm',
-          },
-          {
-            id: 'book_text',
-            label: 'SketchText',
-            parameter: 'ParamSketchText',
-            on_value: 1,
-            off_value: 0,
-            requires: 'book',
-          },
-          {
-            id: 'sheep',
-            label: 'Sheep',
-            parameter: 'ParamArmPose',
-            on_value: 4,
-            off_value: 0,
-            exclusive_group: 'arm',
-          },
-        ],
-      })
-    );
-
-    execFileSync(
-      'uv',
-      [
-        'run',
-        '--quiet',
-        '--python',
-        '3.12',
-        '--with',
-        'pillow',
-        '--with',
-        'numpy',
-        '--with',
-        'scipy',
-        'python',
-        '-I',
-        pyScript,
-        'patch-web',
-        htmlPath,
-        '--config',
-        cfgPath,
+    const { htmlText, script } = patchViewer(dir, {
+      title: 'Stub <!--<script> Viewer',
+      prop_expression_ids: ['exp_hat_off', 'exp_book'],
+      toggles: [
+        {
+          id: 'hat_off',
+          label: 'Headdress OFF',
+          parameter: 'ParamHeaddress',
+          on_value: 0,
+          off_value: 1,
+        },
+        {
+          id: 'book',
+          label: 'Sketchbook',
+          parameter: 'ParamArmPose',
+          on_value: 3,
+          off_value: 0,
+          exclusive_group: 'arm',
+        },
+        {
+          id: 'book_text',
+          label: 'SketchText',
+          parameter: 'ParamSketchText',
+          on_value: 1,
+          off_value: 0,
+          requires: 'book',
+        },
+        {
+          id: 'sheep',
+          label: 'Sheep',
+          parameter: 'ParamArmPose',
+          on_value: 4,
+          off_value: 0,
+          exclusive_group: 'arm',
+        },
       ],
-      { stdio: 'pipe' }
-    );
+    });
 
-    const htmlText = fs.readFileSync(htmlPath, 'utf8');
     // F11: inline JSON must escape HTML comment/script tokens
     expect(htmlText).not.toContain('<!--<script>');
-    const scriptMatch = htmlText.match(
-      /<script type="module">([\s\S]*?)<\/script>/
-    );
-    expect(scriptMatch).not.toBeNull();
+    expect(script).not.toBeNull();
 
-    // Stub P2LPlayer module + minimal DOM harness to execute the generated module script for real
-    fs.writeFileSync(
-      path.join(dir, 'p2l.js'),
+    const { byId, doc, stub, restore } = await runViewer(
+      dir,
+      script,
       `
 export const calls = { params: [], exprs: [], clips: [], lookAt: [], lipSync: [], updated: 0 };
 export let createdPlayer = null;
@@ -540,68 +784,14 @@ export class P2LPlayer {
 }
 `
     );
-    const entryMjs = path.join(dir, 'viewer_module.mjs');
-    fs.writeFileSync(entryMjs, scriptMatch[1]);
-
-    // Minimal DOM implementing only what the generated viewer touches
-    const makeEl = (tag) => {
-      const attrs = {};
-      return {
-        tag,
-        options: [],
-        children: [],
-        textContent: '',
-        value: '',
-        hidden: false,
-        dataset: {},
-        add(opt) {
-          this.options.push(opt);
-        },
-        appendChild(ch) {
-          this.children.push(ch);
-        },
-        setAttribute(k, v) {
-          attrs[k] = String(v);
-        },
-        getAttribute(k) {
-          return attrs[k];
-        },
-        getBoundingClientRect() {
-          return { left: 0, top: 0, width: 100, height: 100 };
-        },
-      };
-    };
-    const byId = {
-      stage: makeEl('canvas'),
-      clip: makeEl('select'),
-      expression: makeEl('select'),
-      toggles: makeEl('div'),
-      mouth: makeEl('input'),
-      'advanced-label': makeEl('label'),
-      advanced: makeEl('input'),
-      hit: makeEl('span'),
-      error: makeEl('span'),
-    };
-    const fakeDoc = {
-      documentElement: { dataset: {} },
-      getElementById: (id) => byId[id],
-      createElement: (tag) => makeEl(tag),
-    };
-    const origDoc = globalThis.document;
-    const origOpt = globalThis.Option;
-    const origLoc = globalThis.location;
-    globalThis.document = fakeDoc;
-    globalThis.Option = function Option(text, value) {
-      return { text, value };
-    };
-    globalThis.location = { protocol: 'http:' };
 
     try {
-      await import(`${pathToFileURL(entryMjs).href}?t=${Date.now()}`);
-      const stub = await import(pathToFileURL(path.join(dir, 'p2l.js')).href);
-
-      expect(fakeDoc.documentElement.dataset.p2lReady).toBe('1');
+      expect(doc.documentElement.dataset.p2lReady).toBe('1');
       expect(byId.error.textContent).toBe('');
+      // Without web_ui.sliders the Parameters panel is never wired up
+      expect(byId['params-btn'].hidden).toBe(true);
+      expect(byId['params-btn'].onclick).toBeUndefined();
+      expect(byId['params-groups'].children).toEqual([]);
       // prop_expression_ids filtered out of #expression dropdown
       expect(byId.expression.options.map((o) => o.value)).toEqual([
         'exp_smile',
@@ -629,9 +819,132 @@ export class P2LPlayer {
       expect(stub.calls.params).toContainEqual(['ParamHeaddress', 1]);
       expect(stub.calls.params).toContainEqual(['ParamSketchText', 0]);
     } finally {
-      globalThis.document = origDoc;
-      globalThis.Option = origOpt;
-      globalThis.location = origLoc;
+      restore();
+    }
+  }, 120_000);
+
+  test('patched viewer slider panel holds, resets, copies, and drives behaviors', async () => {
+    const dir = makeViewerDir('live2d-viewer-sliders-');
+    tempDirs.push(dir);
+    const { script } = patchViewer(dir, {
+      sliders: { groups: { Outfit: ['ParamOutfit'] }, hide: ['ParamHidden'] },
+      toggles: [
+        {
+          id: 'pop',
+          label: 'Pop',
+          parameter: 'ParamOutfit',
+          on_value: 1,
+          off_value: 0,
+        },
+      ],
+    });
+
+    const { byId, stub, restore } = await runViewer(
+      dir,
+      script,
+      `
+export const calls = { params: [], behaviors: [], resets: 0, lipSync: [], updated: 0 };
+export let createdPlayer = null;
+const RANGES = [
+  { id: 'ParamAngleX', min: -30, max: 30, default: 0 },
+  { id: 'ParamEyeLOpen', min: 0, max: 1, default: 1 },
+  { id: 'ParamOutfit', min: 0, max: 1, default: 0 },
+  { id: 'ParamHidden', min: 0, max: 1, default: 0 },
+  { id: 'ParamBreath', min: 0, max: 1, default: 0 },
+  { id: 'ParamHairFront', min: -1, max: 1, default: 0 },
+];
+export class P2LPlayer {
+  static async create() {
+    createdPlayer = {
+      clips: [],
+      expressions: [],
+      advancedFeatures: 0,
+      parameters: RANGES.map((r) => r.id),
+      parameterRanges() { return RANGES.map((r) => ({ ...r })); },
+      play() {},
+      expression() {},
+      setParameter(k, v) { calls.params.push([k, v]); },
+      update() { calls.updated += 1; },
+      hitTest() { return null; },
+      lipSync(v) { calls.lipSync.push(v); },
+      lookAt() {},
+      behaviors(f) { calls.behaviors.push(f); },
+      resetSimulation() { calls.resets += 1; },
+    };
+    return createdPlayer;
+  }
+}
+`
+    );
+
+    try {
+      expect(globalThis.p2lPlayer).toBe(stub.createdPlayer);
+      const btn = byId['params-btn'];
+      expect(btn.hidden).toBe(false);
+      btn.onclick();
+      expect(byId.params.hidden).toBe(false);
+      expect(btn.getAttribute('aria-pressed')).toBe('true');
+      btn.onclick();
+      expect(byId.params.hidden).toBe(true);
+
+      const sections = byId['params-groups'].children;
+      expect(sections.map((f) => f.children[0].textContent)).toEqual([
+        'Outfit',
+        'Angle',
+        'Eye',
+        'Hair',
+        'Other',
+      ]);
+      const sliders = Object.fromEntries(
+        sections
+          .flatMap((f) => f.children.slice(1))
+          .map((label) => [label.children[1].dataset.param, label.children])
+      );
+      expect(Object.keys(sliders)).not.toContain('ParamHidden');
+      const [, angle, angleOut] = sliders.ParamAngleX;
+      expect([
+        angle.type,
+        angle.min,
+        angle.max,
+        angle.step,
+        angle.value,
+      ]).toEqual(['range', '-30', '30', 'any', '0']);
+
+      angle.value = '12';
+      angle.oninput();
+      sliders.ParamOutfit[1].value = '1';
+      sliders.ParamOutfit[1].oninput();
+      expect(angleOut.textContent).toBe('12.00');
+      stub.calls.params.length = 0;
+      stub.createdPlayer.update(1 / 60);
+      expect(stub.calls.params).toContainEqual(['ParamAngleX', 12]);
+      // A held slider wins over the toggle that owns the same parameter
+      const outfit = stub.calls.params.filter((p) => p[0] === 'ParamOutfit');
+      expect(outfit.at(-1)).toEqual(['ParamOutfit', 1]);
+
+      byId['params-copy'].onclick();
+      expect(byId['params-json'].value).toBe(
+        '{"ParamAngleX":12,"ParamOutfit":1}'
+      );
+
+      byId['params-reset'].onclick();
+      expect(angle.value).toBe('0');
+      expect(angleOut.textContent).toBe('0.00');
+      stub.calls.params.length = 0;
+      stub.createdPlayer.update(1 / 60);
+      expect(stub.calls.params.some((p) => p[0] === 'ParamAngleX')).toBe(false);
+
+      byId['auto-motion'].onchange({ target: { checked: false } });
+      byId.mouth.oninput({ target: { value: '0.5' } });
+      byId['auto-motion'].onchange({ target: { checked: true } });
+      byId.mouth.oninput({ target: { value: '0.25' } });
+      expect(stub.calls.behaviors).toEqual([0, 8, 7]);
+      expect(stub.calls.lipSync).toEqual([0.5, 0.25]);
+
+      byId['physics-reset'].onclick();
+      expect(stub.calls.resets).toBe(1);
+    } finally {
+      restore();
     }
   }, 120_000);
 });

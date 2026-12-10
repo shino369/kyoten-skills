@@ -630,6 +630,33 @@ def test_patch_web_viewer_escapes_html_script_and_comments(tmp_path: Path):
     assert "p2lReady" in text
 
 
+def test_web_viewer_should_carry_the_slider_panel_and_its_config():
+    text = lp.build_web_viewer_html({"sliders": {"groups": {"Outfit": ["ParamOutfit"]}, "hide": ["ParamX"]}})
+
+    for marker in ('id="params-btn"', 'id="params"', 'id="auto-motion"', 'id="params-reset"', 'id="physics-reset"',
+                   'id="params-copy"', 'id="params-json"', "parameterRanges", "globalThis.p2lPlayer"):
+        assert marker in text
+    assert '"groups": {"Outfit": ["ParamOutfit"]}' in text
+    assert "<script" in lp.build_web_viewer_html({"sliders": True})
+
+
+@pytest.mark.parametrize(
+    "sliders,fragment",
+    [
+        ("yes", "web_ui.sliders must be"),
+        ({"group": {}}, "web_ui.sliders must be"),
+        ({"groups": []}, "groups"),
+        ({"groups": {"Eye": "ParamEyeLOpen"}}, "groups"),
+        ({"groups": {"Eye": [1]}}, "groups"),
+        ({"hide": "ParamX"}, "hide"),
+        ({"hide": [1]}, "hide"),
+    ],
+)
+def test_web_viewer_should_reject_a_bad_slider_config(sliders, fragment):
+    with pytest.raises(ValueError, match=fragment):
+        lp.build_web_viewer_html({"sliders": sliders})
+
+
 def test_validate_moc3_dir_strict_checks(tmp_path: Path):
     # Missing directory
     missing = lp.validate_moc3_dir(tmp_path / "nope")
