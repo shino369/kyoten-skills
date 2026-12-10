@@ -13,6 +13,7 @@ Subcommands (run with uv, nothing installed globally):
   patch-web       Upgrade export_web/index.html with independent ON/OFF
                   prop/pose toggles combinable with any facial expression.
   validate-moc3   Inspect *.moc3 header, *.model3.json references, and physics3.
+  nb3-*           Case 3: Nano Banana 3 parts (nb3_parts.py next to this file).
 
 Run it through the `l2d` helper in SKILL.md from a folder you trust, never from inside a folder
 of received artwork: uv reads pyproject.toml, uv.toml, and .venv from the folder it runs in.
@@ -1738,12 +1739,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_val = sub.add_parser("validate-moc3", help="Validate exported .moc3 header and .model3.json")
     p_val.add_argument("moc3_dir", type=Path)
     p_val.add_argument("--json", action="store_true")
+
+    _load_nb3().add_subcommands(sub)
     return parser
+
+
+def _load_nb3() -> Any:
+    """Load nb3_parts.py from this script's folder (python -I leaves that folder off sys.path)."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    return importlib.import_module("nb3_parts")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.cmd.startswith("nb3-"):
+            return int(_load_nb3().run(args))
+
         if args.cmd == "recover-single":
             manifest = build_single_image_layout(
                 args.src_rgba,
