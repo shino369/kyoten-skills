@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import importlib
 import json
 import math
@@ -1080,6 +1081,7 @@ ASPECT_TOLERANCE = 0.01  # |log(source / ratio)|; beyond it NB3 returns another 
 PRICE_INPUT, PRICE_IMAGE, PRICE_TEXT = 1.50, 30.00, 7.50
 IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 _PLAN_KEYS = {"id", "prompt", "mode", "refs"}
+_KEY_RE = re.compile(r"[A-Za-z0-9_\-]+")  # anything else (a line break) cannot go in an HTTP header
 # references/nb3-parts.md §2: prepended to every part prompt (not to layers prompts).
 SHARED_RULES = (
     "Keep the canvas size and aspect ratio of the input image exactly.\n"
@@ -1136,8 +1138,11 @@ def load_plan(path: Path) -> list[dict[str, Any]]:
         refs = raw.get("refs", [])
         if not isinstance(refs, list) or not all(isinstance(r, str) for r in refs):
             raise ValueError(f"{where}: refs must be a list of image paths")
-        ref_paths = [path.parent / r for r in refs]
-        for ref in ref_paths:
+        # Refs are uploaded to Google: keep them inside the plan's folder (symlinks resolved).
+        ref_paths = [(path.parent / r).resolve() for r in refs]
+        for raw_ref, ref in zip(refs, ref_paths):
+            if not ref.is_relative_to(path.parent.resolve()):
+                raise ValueError(f"{where}: ref must be inside the plan's folder: {raw_ref}")
             if not ref.is_file():
                 raise ValueError(f"{where}: ref not found: {ref}")
             _image_mime(ref)
@@ -1194,19 +1199,33 @@ def read_api_key(
 ) -> str:
     """The API key from the macOS keychain (``keychain_service``) or ``GEMINI_API_KEY``; never printed."""
     if keychain_service:
+        if keychain_service.startswith("-"):
+            raise ValueError(f"keychain service {keychain_service!r} must not start with '-'")
         code, out = (runner or _run_command)(["security", "find-generic-password", "-s", keychain_service, "-w"])
         key = out.strip() if code == 0 else ""
         if not key:
             raise ValueError(f"no key in keychain service {keychain_service!r} (security exit {code})")
-        return key
-    key = (env.get("GEMINI_API_KEY") or "").strip()
-    if not key:
-        raise ValueError("no API key: set GEMINI_API_KEY or pass --keychain-service <name>")
+    else:
+        key = (env.get("GEMINI_API_KEY") or "").strip()
+        if not key:
+            raise ValueError("no API key: set GEMINI_API_KEY or pass --keychain-service <name>")
+    if not _KEY_RE.fullmatch(key):
+        raise ValueError("the API key holds characters an HTTP header cannot carry (a line break?); it is not shown")
     return key
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: urllib would resend the x-goog-api-key header to the new host."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _urlopen_read(req: Any, timeout: float) -> bytes:
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _OPENER.open(req, timeout=timeout) as resp:
         return resp.read()
 
 
@@ -1226,10 +1245,10 @@ def call_api(
     )
     try:
         raw = (opener or _urlopen_read)(req, API_TIMEOUT)
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:1000]
-        raise ApiError(_redact(f"HTTP {exc.code}: {detail}", key)) from None
-    except OSError as exc:  # URLError, TimeoutError (socket.timeout)
+    except urllib.error.HTTPError as exc:  # also a refused redirect
+        detail = _redact(exc.read().decode("utf-8", "replace"), key)[:1000]  # redact before cutting
+        raise ApiError(f"HTTP {exc.code}: {detail}") from None
+    except (OSError, ValueError, http.client.HTTPException) as exc:  # URLError, timeouts, bad header values
         raise ApiError(_redact(f"request failed: {exc}", key)) from None
     try:
         data = json.loads(raw)
@@ -1243,7 +1262,7 @@ def call_api(
     images = [base64.b64decode(b["data"]) for b in blocks if b.get("type") == "image" and b.get("data")]
     if not images:
         texts = " ".join(b.get("text", "") for b in blocks if b.get("type") == "text")
-        raise ApiError(_redact(f"no image in the response: {texts[:500]}", key))
+        raise ApiError(f"no image in the response: {_redact(texts, key)[:500]}")
     return images, data.get("usage") or {}
 
 

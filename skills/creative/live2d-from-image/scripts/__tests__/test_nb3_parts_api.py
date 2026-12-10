@@ -89,7 +89,19 @@ def test_load_plan_should_fill_defaults_and_resolve_refs(tmp_path):
     entries = nb.load_plan(plan)
 
     assert entries[0] == {"id": "iris", "prompt": "Output only the irises.", "mode": "part", "refs": []}
-    assert entries[1]["mode"] == "layers" and entries[1]["refs"] == [tmp_path / "refs" / "eye.png"]
+    assert entries[1]["mode"] == "layers" and entries[1]["refs"] == [(tmp_path / "refs" / "eye.png").resolve()]
+
+
+def test_load_plan_should_keep_refs_inside_the_plan_folder(tmp_path):
+    outside = tmp_path / "private.png"
+    outside.write_bytes(_png())
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "link.png").symlink_to(outside)
+    for ref in ("../private.png", str(outside), "link.png"):
+        plan, _ = _setup(tmp_path / "work", [{"id": "a", "prompt": "p", "refs": [ref]}])
+
+        with pytest.raises(ValueError, match="ref must be inside the plan's folder"):
+            nb.load_plan(plan)
 
 
 @pytest.mark.parametrize(
@@ -190,6 +202,21 @@ def test_read_api_key_should_explain_a_missing_key(service, env, reply, message)
         nb.read_api_key(service, env=env, runner=lambda cmd: reply)
 
 
+def test_read_api_key_should_reject_a_key_a_header_cannot_carry_without_showing_it():
+    bad = KEY + "\nextra"
+
+    with pytest.raises(ValueError, match="cannot carry") as exc:
+        nb.read_api_key(None, env={"GEMINI_API_KEY": bad})
+    assert KEY not in str(exc.value)
+    with pytest.raises(ValueError, match="cannot carry"):
+        nb.read_api_key("svc", runner=lambda cmd: (0, bad))
+
+
+def test_read_api_key_should_reject_a_service_that_looks_like_an_option():
+    with pytest.raises(ValueError, match="keychain service"):
+        nb.read_api_key("-a", runner=lambda cmd: (0, KEY))
+
+
 def test_default_runner_should_return_the_exit_code_and_stdout():
     code, out = nb._run_command([sys.executable, "-c", "print('hi')"])
 
@@ -206,13 +233,21 @@ def test_default_opener_should_read_the_response(monkeypatch):
         def __exit__(self, *exc):
             return False
 
-    def urlopen(req, timeout):
-        seen["timeout"] = timeout
-        return Resp(b"payload")
+    class Opener:
+        def open(self, req, timeout):
+            seen["timeout"] = timeout
+            return Resp(b"payload")
 
-    monkeypatch.setattr(nb.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(nb, "_OPENER", Opener())
 
     assert nb._urlopen_read(object(), 12) == b"payload" and seen == {"timeout": 12}
+
+
+def test_default_opener_should_not_follow_redirects():
+    req = nb.urllib.request.Request(nb.API_URL, data=b"{}", headers={"x-goog-api-key": KEY})
+
+    assert nb._NoRedirect().redirect_request(req, io.BytesIO(), 302, "Found", {}, "https://elsewhere.example") is None
+    assert any(isinstance(h, nb._NoRedirect) for h in nb._OPENER.handlers)
 
 
 # ----------------------------------------------------------------------------- one call
@@ -238,6 +273,24 @@ def test_call_api_should_redact_the_key_from_an_http_error():
         nb.call_api({}, KEY, opener=FakeOpener(err))
 
     assert "HTTP 402" in str(exc.value) and "[REDACTED]" in str(exc.value) and KEY not in str(exc.value)
+
+
+def test_call_api_should_redact_before_cutting_a_long_error_body():
+    body = ("x" * 995 + KEY).encode()
+    err = urllib.error.HTTPError(nb.API_URL, 400, "Bad Request", {}, io.BytesIO(body))
+
+    with pytest.raises(nb.ApiError) as exc:
+        nb.call_api({}, KEY, opener=FakeOpener(err))
+
+    assert KEY[:5] not in str(exc.value)
+
+
+@pytest.mark.parametrize("error", [ValueError(f"Invalid header value {KEY!r}"), nb.http.client.BadStatusLine(KEY)])
+def test_call_api_should_redact_the_key_from_a_client_error(error):
+    with pytest.raises(nb.ApiError) as exc:
+        nb.call_api({}, KEY, opener=FakeOpener(error))
+
+    assert "request failed" in str(exc.value) and KEY not in str(exc.value)
 
 
 @pytest.mark.parametrize(

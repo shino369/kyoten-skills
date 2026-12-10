@@ -117,12 +117,13 @@ l2d nb3-parts --plan work/plan.json --source work/source.png --out work/nb3_raw 
   writes `<id>.png`. `mode: "layers"` sends the prompt as it is, for NB3's own 3–6 layer split
   (layer 0 is the background, empty for a cut-out source); it writes `<id>_<n>.png`. Name every
   layer in the prompt, back to front, as in the example below.
-- `refs` are extra images sent after the source, as paths next to the plan file.
+- `refs` are extra images sent after the source, as paths inside the plan file's folder (they are
+  uploaded, so paths outside it, including through symlinks, are refused).
 - Each call sends the source at 2K with the nearest NB3 aspect ratio. A 1530×2720 source is 9:16,
   and NB3 returns exactly that canvas, registered within 0.2 px. Other sizes get a warning, and
   `nb3-import` stretches the result back.
 - The key comes from `GEMINI_API_KEY` or `--keychain-service <name>`; it is never printed, logged, or
-  written, and error text is redacted. Requests send `store: false`: by default the API keeps
+  written, and error text is redacted, and redirects are refused so the key header is never resent elsewhere. Requests send `store: false`: by default the API keeps
   requests (with the artwork) for 55 days.
 - `calls.jsonl` in `--out` records each call's time, images, usage, and list-price estimate. The run
   stops at the first failed call and prints `--only id,…` to retry the rest; an HTTP 402 means the
