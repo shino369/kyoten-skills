@@ -108,6 +108,15 @@ describe('voice presets', () => {
     ).toBe(path.join('/home/me', 'my.voice.gguf'));
   });
 
+  test('should match a built-in voice preset name regardless of case or surrounding spaces', () => {
+    expect(load({ voice: ' Echan-Calm ' }).voiceFile).toBe(
+      path.join('/plug', 'voices/echan-calm.voice.gguf')
+    );
+    expect(
+      load({ voice: 'ECHAN-CALM', model: 'irodori-tts-v5' }).voiceFile
+    ).toBe(path.join('/plug', 'voices/echan-calm-irodori.voice.gguf'));
+  });
+
   test('should keep the per-engine default file for a voice name that is not a preset', () => {
     expect(load({ voice: 'mine', model: 'irodori-tts-mf' }).voiceFile).toBe(
       path.join('/plug', 'voices/echan-irodori.voice.gguf')

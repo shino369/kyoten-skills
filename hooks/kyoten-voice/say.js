@@ -50,8 +50,9 @@ const TAIL_SOUNDING_DB = -35;
 /**
  * Whether a take still sounds at its end (Irodori-TTS v5 sometimes stops
  * mid-word, and ASR fills the gap in from context): its last whole 50 ms
- * frame is within 35 dB of its loudest frame. A finished Irodori take ends
- * near -70 dB; Drama takes often end while sounding, so this is Irodori only.
+ * frame is within 35 dB of its loudest frame. A finished Irodori take drops
+ * to its silence floor (near -50 dB on v5); Drama takes often end while
+ * sounding, so this is Irodori only.
  *
  * @param {Buffer} pcm 16-bit mono PCM as made, before polishPcm
  * @param {number} rate samples per second
@@ -112,9 +113,16 @@ const ended = (text) => (SENTENCE_END.test(text) ? text : `${text}。`);
  * @param {number} minChars a request shorter than this is joined
  * @param {number} maxChars a joined request stays within this
  * @param {number} [firstMaxChars]
+ * @param {ReadonlySet<string>} [noPackTags] tags that must not be packed across sentences
  * @returns {import('./spoken.js').Part}
  */
-export function packPart(part, minChars, maxChars, firstMaxChars = 0) {
+export function packPart(
+  part,
+  minChars,
+  maxChars,
+  firstMaxChars = 0,
+  noPackTags = /** @type {ReadonlySet<string>} */ (new Set())
+) {
   /** @type {import('./spoken.js').Part} */
   const out = { requests: [], tags: [] };
   part.requests.forEach((raw, i) => {
@@ -128,6 +136,8 @@ export function packPart(part, minChars, maxChars, firstMaxChars = 0) {
     if (
       minChars > 0 &&
       last >= 0 &&
+      !(tag && noPackTags.has(tag)) &&
+      !(out.tags[last] && noPackTags.has(out.tags[last])) &&
       (tag === null || tag === out.tags[last]) &&
       (out.requests[last].length < minChars || text.length < minChars) &&
       out.requests[last].length + text.length <= limit
@@ -426,6 +436,7 @@ async function speakOne(input, deps, log) {
  *   packChars?: number,
  *   chunkChars?: number,
  *   firstChunkChars?: number,
+ *   noPackTags?: ReadonlySet<string>,
  * }} deps
  */
 export async function speakAll(requests, deps) {
@@ -463,7 +474,8 @@ export async function speakAll(requests, deps) {
             { requests: slice, tags: sliceTags },
             packChars,
             chunkChars,
-            isFirst ? firstChunkChars : 0
+            isFirst ? firstChunkChars : 0,
+            deps.noPackTags
           )
         : { requests: slice, tags: sliceTags };
     for (let j = 0; j < packed.requests.length; j++) {
@@ -601,6 +613,31 @@ export function shouldUseSpoken(job, requests, config) {
   return !job.progress && needsSpoken(requests, config);
 }
 
+const V5_SCOPE_TAG = /^<([A-Za-z][\w-]*)>$/;
+
+/**
+ * Plugin tags mapped to a v5 `<name>` scope (such as `<whisper>`), which closes
+ * at the first sentence stop. Returning these lets `packPart` keep each scoped
+ * sentence in its own request so later sentences never lose their scope.
+ *
+ * @param {{ engine?: string, model?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
+ * @returns {Set<string>}
+ */
+export function scopedTags(config) {
+  if (
+    config?.engine !== 'irodori' ||
+    irodoriVersion(config.model ?? '') !== 5
+  ) {
+    return new Set();
+  }
+  const tagMap = config.irodori?.tagMap ?? IRODORI_DEFAULTS.tagMap;
+  return new Set(
+    Object.entries(tagMap)
+      .filter(([, value]) => V5_SCOPE_TAG.test(value))
+      .map(([tag]) => tag)
+  );
+}
+
 /**
  * Convert the plugin's `[tag]` markers for Irodori-TTS so it never reads a tag
  * name aloud. v4: inline emoji (`tagEmoji`). v5: English tags (`tagMap`); a
@@ -631,7 +668,7 @@ export function formatIrodoriInput(
     if (m[0].startsWith('[')) {
       out += close;
       const mapped = tagMap[m[0]] ?? '';
-      const scope = /^<([A-Za-z][\w-]*)>$/.exec(mapped);
+      const scope = V5_SCOPE_TAG.exec(mapped);
       close = scope ? `</${scope[1]}>` : '';
       out += mapped;
     } else {
@@ -849,6 +886,7 @@ async function main() {
     isAlive,
     log: logLine,
   };
+  const noPackTags = scopedTags(config);
   try {
     if (shouldUseSpoken(job, requests, config)) {
       const spokenConfig = job.progress
@@ -874,7 +912,8 @@ async function main() {
             p,
             config.packChars,
             config.chunkChars,
-            idx === 0 ? config.firstChunkChars : 0
+            idx === 0 ? config.firstChunkChars : 0,
+            noPackTags
           )
         )
       );
@@ -894,6 +933,7 @@ async function main() {
         packChars: config.packChars,
         chunkChars: config.chunkChars,
         firstChunkChars: config.firstChunkChars,
+        noPackTags,
       });
     }
   } catch (error) {

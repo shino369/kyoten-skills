@@ -17,6 +17,7 @@ import {
   packPart,
   playerArgs,
   polishPcm,
+  scopedTags,
   shouldUseSpoken,
   speakAll,
   speakParts,
@@ -1405,6 +1406,56 @@ describe('formatIrodoriInput on v5', () => {
     expect(
       speechRequestBody('echan', '[からかうように]ほらほら。', mfCfg).input
     ).toBe('😏ほらほら。');
+  });
+
+  test('should keep consecutive scoped tags separate when packing for v5 so later sentences stay whispered', () => {
+    const v5Cfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ model: 'irodori-tts-v5' })),
+      '/home/me'
+    );
+    const mfCfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ model: 'irodori-tts-mf' })),
+      '/home/me'
+    );
+    const noPack = scopedTags(v5Cfg);
+    expect([...noPack]).toEqual(['[囁き]']);
+    expect(scopedTags(mfCfg).size).toBe(0);
+
+    const packed = packPart(
+      {
+        requests: [
+          'ないしょだよ。',
+          'ここだけの話だよ。',
+          'えらいね。',
+          'すごいね。',
+        ],
+        tags: ['[囁き]', '[囁き]', '[優しく]', '[優しく]'],
+      },
+      45,
+      50,
+      35,
+      noPack
+    );
+    expect(packed).toEqual({
+      requests: [
+        'ないしょだよ。',
+        'ここだけの話だよ。',
+        'えらいね。すごいね。',
+      ],
+      tags: ['[囁き]', '[囁き]', '[優しく]'],
+    });
+    expect(
+      packed.requests.map(
+        (r, i) =>
+          speechRequestBody('echan', `${packed.tags[i]}${r}`, v5Cfg).input
+      )
+    ).toEqual([
+      '<whisper>ないしょだよ。</whisper>',
+      '<whisper>ここだけの話だよ。</whisper>',
+      '[gentle]えらいね。すごいね。',
+    ]);
   });
 });
 

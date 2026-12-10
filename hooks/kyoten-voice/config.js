@@ -416,8 +416,9 @@ export function loadConfig(
   const speech =
     platform === 'win32' ? SPEECH_DEFAULT.win32 : SPEECH_DEFAULT.posix;
   const voice = user.voice ?? DEFAULTS.voice;
-  const voicePreset = Object.hasOwn(VOICE_PRESETS, voice)
-    ? VOICE_PRESETS[/** @type {keyof typeof VOICE_PRESETS} */ (voice)]
+  const voiceKey = typeof voice === 'string' ? voice.trim().toLowerCase() : '';
+  const voicePreset = Object.hasOwn(VOICE_PRESETS, voiceKey)
+    ? VOICE_PRESETS[/** @type {keyof typeof VOICE_PRESETS} */ (voiceKey)]
     : VOICE_PRESETS.echan;
   const defaultVoiceFile = voicePreset[engine];
   const config = {

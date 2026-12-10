@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
-import { DEFAULTS } from '../config.js';
+import { DEFAULTS, loadConfig } from '../config.js';
 import {
   applyAsrConfig,
   applyModelConfig,
@@ -838,6 +838,40 @@ describe('applyModelConfig', () => {
       voice: 'echan-calm',
       model: 'irodori-tts-v5',
       irodori: { steps: 40 },
+    });
+  });
+
+  test('should persist steps: null for irodori-tts-v5 on --steps default so loadConfig does not reapply 40', () => {
+    let written = JSON.stringify({
+      model: 'irodori-tts-v5',
+      irodori: { steps: 16 },
+    });
+    const files = {
+      readFileSync: vi.fn(() => written),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const cleared = applyModelConfig('/plug', { steps: null }, { fs: files });
+    expect(cleared.steps).toBeNull();
+    expect(JSON.parse(written)).toEqual({
+      model: 'irodori-tts-v5',
+      irodori: { steps: null },
+    });
+    expect(
+      loadConfig('/plug', () => written, '/home/me').irodori.steps
+    ).toBeNull();
+
+    const withDevice = applyModelConfig(
+      '/plug',
+      { device: 'gpu' },
+      { fs: files }
+    );
+    expect(withDevice.steps).toBeNull();
+    expect(JSON.parse(written)).toEqual({
+      model: 'irodori-tts-v5',
+      irodori: { steps: null },
+      device: 'gpu',
     });
   });
 

@@ -757,15 +757,34 @@ export function applyModelConfig(dir, update, deps = {}) {
       ? update.steps
       : update.model !== undefined
         ? resolved.steps
-        : (next.irodori?.steps ?? resolved.steps ?? null);
+        : next.irodori && Object.hasOwn(next.irodori, 'steps')
+          ? next.irodori.steps
+          : (resolved.steps ?? null);
 
   if (update.steps !== undefined || update.model !== undefined) {
     const nextIrodori =
       next.irodori && typeof next.irodori === 'object'
         ? { ...next.irodori }
         : {};
+    const savedModelPreset = Object.hasOwn(
+      MODEL_PRESETS,
+      resolved.model.toLowerCase()
+    )
+      ? MODEL_PRESETS[
+          /** @type {keyof typeof MODEL_PRESETS} */ (
+            resolved.model.toLowerCase()
+          )
+        ]
+      : null;
     if (effectiveEngine === 'irodori' && nextSteps !== null) {
       nextIrodori.steps = nextSteps;
+    } else if (
+      effectiveEngine === 'irodori' &&
+      nextSteps === null &&
+      savedModelPreset?.steps !== null &&
+      savedModelPreset?.steps !== undefined
+    ) {
+      nextIrodori.steps = null;
     } else {
       delete nextIrodori.steps;
     }
