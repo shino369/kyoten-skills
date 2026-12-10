@@ -5,6 +5,8 @@ Subcommands, reached through ``live2d_pipeline.py`` (the ``l2d`` helper in SKILL
               write a ``parts_map.template.json`` for the agent to fill in.
   nb3-import  Register the parts onto the look sources, colour-match and re-project them, check
               them, and write ``layout.json``, ``parts/``, ``import_report.json`` and ``qa/``.
+  nb3-parts   Generate parts with the Gemini API (Interactions, ``gemini-nano-banana-3``) from a
+              plan of prompts, one call at a time, into a folder ``nb3-import`` reads.
 
 The parts map (format ``l2d-nb3-parts``, version 1) names each part, sets its painter order,
 the looks (outfits or hair styles) it belongs to, and how it is registered onto the source.
@@ -13,12 +15,19 @@ the looks (outfits or hair styles) it belongs to, and how it is registered onto 
 from __future__ import annotations
 
 import argparse
+import base64
 import importlib
 import json
 import math
+import os
 import re
+import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
@@ -1032,6 +1041,272 @@ def render_contact_sheet(inputs: list[RawInput], out_png: Path, *, cols: int = 8
     return out_png
 
 
+# ----------------------------------------------------------------------------- API route (design §8)
+
+API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+API_MODEL = "gemini-nano-banana-3"
+API_REVISION = "2026-05-20"
+API_IMAGE_SIZE = "2K"
+API_THINKING = "high"
+API_TIMEOUT = 600  # seconds; a 5-layer call took 254 s in the spike
+# NB3 aspect ratios (image-generation docs); 9:16 at 2K is 1530x2720, the size of the Flow sources.
+ASPECT_RATIOS = ("1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9")
+ASPECT_TOLERANCE = 0.01  # |log(source / ratio)|; beyond it NB3 returns another canvas
+# List prices per 1M tokens (Gemini API pricing, standard tier, 2026-12-10). Thinking bills as text output.
+PRICE_INPUT, PRICE_IMAGE, PRICE_TEXT = 1.50, 30.00, 7.50
+IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+_PLAN_KEYS = {"id", "prompt", "mode", "refs"}
+# references/nb3-parts.md §2: prepended to every part prompt (not to layers prompts).
+SHARED_RULES = (
+    "Keep the canvas size and aspect ratio of the input image exactly.\n"
+    "Do not move, resize, rotate, or recolour anything you keep: every kept pixel stays where it is.\n"
+    "Output only the requested part on a fully transparent background (no white, no checkerboard,\n"
+    "no drop shadow).\n"
+    "Draw the areas that other parts hide with the same line weight, colours, and shading as the\n"
+    "visible areas.\n"
+    "Add nothing that is not in the input: no new details, accessories, highlights, or text."
+)
+
+
+class ApiError(RuntimeError):
+    """A failed Interactions API call; the message never holds the API key."""
+
+
+def _image_mime(path: Path) -> str:
+    mime = IMAGE_MIME.get(Path(path).suffix.lower())
+    if mime is None:
+        raise ValueError(f"unsupported image type {Path(path).suffix!r} for {path} (use PNG, JPEG, or WebP)")
+    return mime
+
+
+def load_plan(path: Path) -> list[dict[str, Any]]:
+    """Read a plan: a JSON list of {id, prompt, mode ("part" | "layers"), refs (paths next to the plan)}."""
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path.name} is not valid JSON: {exc}") from exc
+    if not isinstance(data, list) or not data:
+        raise ValueError("plan must be a non-empty JSON list of {id, prompt, mode, refs}")
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for i, raw in enumerate(data):
+        where = f"plan[{i}]"
+        if not isinstance(raw, dict):
+            raise ValueError(f"{where} must be an object")
+        extra = sorted(set(raw) - _PLAN_KEYS)
+        if extra:
+            raise ValueError(f"{where}: unknown key {extra[0]!r}")
+        pid = raw.get("id")
+        if not isinstance(pid, str) or not ID_RE.match(pid):
+            raise ValueError(f"{where}: id {pid!r} must start with a letter and use letters, digits, and _")
+        if pid in seen:
+            raise ValueError(f"{where}: duplicate id {pid!r}")
+        seen.add(pid)
+        prompt = raw.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError(f"{where}: prompt must be a non-empty string")
+        mode = raw.get("mode", "part")
+        if mode not in ("part", "layers"):
+            raise ValueError(f"{where}: mode must be 'part' or 'layers'")
+        refs = raw.get("refs", [])
+        if not isinstance(refs, list) or not all(isinstance(r, str) for r in refs):
+            raise ValueError(f"{where}: refs must be a list of image paths")
+        ref_paths = [path.parent / r for r in refs]
+        for ref in ref_paths:
+            if not ref.is_file():
+                raise ValueError(f"{where}: ref not found: {ref}")
+            _image_mime(ref)
+        entries.append({"id": pid, "prompt": prompt, "mode": mode, "refs": ref_paths})
+    return entries
+
+
+def aspect_ratio(size: tuple[int, int]) -> tuple[str, float]:
+    """The supported aspect ratio nearest to ``size`` (w, h), and |log| of their ratio."""
+    w, h = size
+
+    def err(name: str) -> float:
+        a, b = (int(v) for v in name.split(":"))
+        return abs(math.log((w / h) / (a / b)))
+
+    best = min(ASPECT_RATIOS, key=err)
+    return best, err(best)
+
+
+def _image_block(path: Path) -> dict[str, str]:
+    mime = _image_mime(path)
+    return {"type": "image", "mime_type": mime, "data": base64.b64encode(Path(path).read_bytes()).decode("ascii")}
+
+
+def build_request(entry: dict[str, Any], source: Path, ratio: str) -> dict[str, Any]:
+    """The Interactions request body: source, refs, then the prompt (shared rules first for parts)."""
+    text = entry["prompt"] if entry["mode"] == "layers" else f"{SHARED_RULES}\n\n{entry['prompt']}"
+    return {
+        "model": API_MODEL,
+        "input": [_image_block(source), *(_image_block(r) for r in entry["refs"]), {"type": "text", "text": text}],
+        "response_format": {
+            "type": "image",
+            # Layers need "auto": "transparent" would also clear layer 0, the inpainted background.
+            "background": "auto" if entry["mode"] == "layers" else "transparent",
+            "mime_type": "image/png",
+            "aspect_ratio": ratio,
+            "image_size": API_IMAGE_SIZE,
+        },
+        "generation_config": {"thinking_level": API_THINKING},
+        "store": False,  # otherwise the API keeps the request and the artwork for 55 days
+    }
+
+
+def _run_command(cmd: list[str]) -> tuple[int, str]:
+    out = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return out.returncode, out.stdout
+
+
+def read_api_key(
+    keychain_service: str | None,
+    *,
+    env: dict[str, str] | Any = os.environ,
+    runner: Callable[[list[str]], tuple[int, str]] | None = None,
+) -> str:
+    """The API key from the macOS keychain (``keychain_service``) or ``GEMINI_API_KEY``; never printed."""
+    if keychain_service:
+        code, out = (runner or _run_command)(["security", "find-generic-password", "-s", keychain_service, "-w"])
+        key = out.strip() if code == 0 else ""
+        if not key:
+            raise ValueError(f"no key in keychain service {keychain_service!r} (security exit {code})")
+        return key
+    key = (env.get("GEMINI_API_KEY") or "").strip()
+    if not key:
+        raise ValueError("no API key: set GEMINI_API_KEY or pass --keychain-service <name>")
+    return key
+
+
+def _urlopen_read(req: Any, timeout: float) -> bytes:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _redact(text: str, key: str) -> str:
+    return text.replace(key, "[REDACTED]")
+
+
+def call_api(
+    body: dict[str, Any], key: str, *, opener: Callable[[Any, float], bytes] | None = None
+) -> tuple[list[bytes], dict[str, Any]]:
+    """POST one interaction; return the output images (in order) and the usage fields."""
+    req = urllib.request.Request(
+        API_URL,
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "Api-Revision": API_REVISION, "x-goog-api-key": key},
+    )
+    try:
+        raw = (opener or _urlopen_read)(req, API_TIMEOUT)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:1000]
+        raise ApiError(_redact(f"HTTP {exc.code}: {detail}", key)) from None
+    except OSError as exc:  # URLError, TimeoutError (socket.timeout)
+        raise ApiError(_redact(f"request failed: {exc}", key)) from None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ApiError("the response is not JSON") from None
+    status = data.get("status")
+    if status != "completed":
+        message = (data.get("error") or {}).get("message", "")
+        raise ApiError(_redact(f"interaction status {status!r}: {message}".rstrip(": "), key))
+    blocks = [b for step in data.get("steps", []) if step.get("type") == "model_output" for b in step.get("content", [])]
+    images = [base64.b64decode(b["data"]) for b in blocks if b.get("type") == "image" and b.get("data")]
+    if not images:
+        texts = " ".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+        raise ApiError(_redact(f"no image in the response: {texts[:500]}", key))
+    return images, data.get("usage") or {}
+
+
+def estimate_usd(usage: dict[str, Any]) -> float:
+    """List-price estimate: input, image output, and the rest of the output plus thinking as text."""
+    image = sum(m.get("tokens", 0) for m in usage.get("output_tokens_by_modality", []) if m.get("modality") == "image")
+    text = usage.get("total_output_tokens", 0) - image + usage.get("total_thought_tokens", 0)
+    return (usage.get("total_input_tokens", 0) * PRICE_INPUT + image * PRICE_IMAGE + text * PRICE_TEXT) / 1e6
+
+
+def _save_images(entry: dict[str, Any], images: list[bytes], out_dir: Path) -> list[str]:
+    pid = entry["id"]
+    names = [f"{pid}_{n}.png" for n in range(len(images))]
+    if entry["mode"] == "part":
+        names[0] = f"{pid}.png"
+    for name, blob in zip(names, images):
+        (out_dir / name).write_bytes(blob)
+    return names
+
+
+def run_plan(
+    plan: list[dict[str, Any]],
+    source: Path,
+    out_dir: Path,
+    key: str,
+    *,
+    only: list[str] | None = None,
+    opener: Callable[[Any, float], bytes] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Run the plan's calls one at a time; stop at the first failure. Appends to ``calls.jsonl``."""
+    ids = [e["id"] for e in plan]
+    for pid in only or []:
+        if pid not in ids:
+            raise ValueError(f"--only: unknown id {pid!r} (the plan has {', '.join(ids)})")
+    todo = [e for e in plan if not only or e["id"] in only]
+    with Image.open(source) as im:
+        size = im.size
+    ratio, err = aspect_ratio(size)
+    warnings: list[str] = []
+    if err > ASPECT_TOLERANCE:
+        warnings.append(
+            f"source {size[0]}x{size[1]} is not a supported aspect ratio; NB3 returns {ratio}: "
+            "nb3-import stretches it onto the canvas"
+        )
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log_path = out_dir / "calls.jsonl"
+    summary: dict[str, Any] = {"calls": 0, "images": 0, "usd": 0.0, "failed": None, "error": None,
+                               "remaining": [], "warnings": warnings, "log": str(log_path)}
+    for i, entry in enumerate(todo):
+        body = build_request(entry, source, ratio)
+        started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        t0 = clock()
+        record: dict[str, Any] = {"id": entry["id"], "mode": entry["mode"], "started": started}
+        summary["calls"] += 1
+        try:
+            images, usage = call_api(body, key, opener=opener)
+        except ApiError as exc:
+            record.update(elapsed_s=round(clock() - t0, 1), error=str(exc))
+            _append_jsonl(log_path, record)
+            summary.update(failed=entry["id"], error=str(exc), remaining=[e["id"] for e in todo[i:]])
+            print(f"nb3-parts: {entry['id']} failed: {exc}; retry with --only {','.join(summary['remaining'])}",
+                  file=sys.stderr)
+            break
+        elapsed = clock() - t0
+        names = _save_images(entry, images, out_dir)
+        usd = estimate_usd(usage)
+        record.update(elapsed_s=round(elapsed, 1), images=names, usage=usage, usd=round(usd, 4))
+        _append_jsonl(log_path, record)
+        if entry["mode"] == "part" and len(names) > 1:
+            warnings.append(
+                f"{entry['id']}: {len(names)} images came back for one part; the extra ones are {', '.join(names[1:])}"
+            )
+        summary["images"] += len(names)
+        summary["usd"] += usd
+        print(f"nb3-parts: {entry['id']} ({entry['mode']}): {len(names)} image{'s' if len(names) != 1 else ''}, "
+              f"{elapsed:.0f} s, about ${usd:.2f}", file=sys.stderr)
+    summary["usd"] = round(summary["usd"], 4)
+    return summary
+
+
+def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
 # ----------------------------------------------------------------------------- CLI
 
 
@@ -1049,6 +1324,13 @@ def add_subcommands(sub: Any) -> None:
     p_imp.add_argument("--min-look-iou", type=float, default=MIN_LOOK_IOU)
     p_imp.add_argument("--min-part-match", type=float, default=MIN_PART_MATCH)
 
+    p_gen = sub.add_parser("nb3-parts", help="Generate NB3 parts with the Gemini API from a plan of prompts")
+    p_gen.add_argument("--plan", type=Path, required=True, help="plan.json: [{id, prompt, mode, refs}]")
+    p_gen.add_argument("--source", type=Path, required=True, help="The look source (RGBA PNG) sent with every call")
+    p_gen.add_argument("--out", type=Path, required=True, help="Folder for <id>.png, <id>_<n>.png and calls.jsonl")
+    p_gen.add_argument("--only", help="Comma-separated plan ids to run (retry single parts)")
+    p_gen.add_argument("--keychain-service", help="Read the key from this macOS keychain service, not GEMINI_API_KEY")
+
 
 def run(args: argparse.Namespace) -> int:
     """Run an ``nb3-*`` subcommand; errors are raised as ValueError / FileNotFoundError."""
@@ -1060,6 +1342,18 @@ def run(args: argparse.Namespace) -> int:
         template.write_text(json.dumps(build_template(inputs, args.name), indent=2, ensure_ascii=False) + "\n", "utf-8")
         print(json.dumps({"inputs": len(inputs), "sheet": str(sheet), "template": str(template)}, ensure_ascii=False))
         return 0
+    if args.cmd == "nb3-parts":
+        plan = load_plan(args.plan)
+        only = [v.strip() for v in args.only.split(",") if v.strip()] if args.only else None
+        key = read_api_key(args.keychain_service)
+        summary = run_plan(plan, args.source, args.out, key, only=only)
+        del key
+        for msg in summary["warnings"]:
+            print(f"WARNING: {msg}", file=sys.stderr)
+        print(f"nb3-parts: {summary['images']} images from {summary['calls']} calls, "
+              f"list price about ${summary['usd']:.2f}", file=sys.stderr)
+        print(json.dumps(summary, ensure_ascii=False))
+        return 0 if summary["failed"] is None else 1
     pm = load_parts_map(args.parts_map)
     report = import_parts(
         pm,

@@ -5,8 +5,9 @@ other parts hide. This case turns such a parts set into the same `layout.json` t
 rigs. The source's own pixels go back wherever a part is visible in the source; NB3's drawing
 stays only where the source hides it.
 
-The parts can come from the Gemini app or Google Flow by hand, or from Antigravity's image
-generator. Every route uses the prompts in §2.
+The parts can come from the Gemini app or Google Flow by hand, from Antigravity's image
+generator, or from the Gemini API through `l2d nb3-parts` (§2, API route). Every route uses the
+prompts in §2.
 
 ## 1. Workflow
 
@@ -14,7 +15,7 @@ generator. Every route uses the prompts in §2.
 | ---- | ------------------------------------------ | ----------------------------------------------------------- |
 | 1    | `transparent-background` skill             | `source.png` (RGBA), one per look (outfit or hair style)    |
 | 2    | agent, from §2                             | the prompt set for this character                           |
-| 3    | user (Gemini app, Flow) or Antigravity     | `nb3_raw/`: a PSD, or PNGs on any canvas size               |
+| 3    | user (Gemini app, Flow), or `nb3-parts`    | `nb3_raw/`: a PSD, or PNGs on any canvas size               |
 | 4    | `l2d nb3-sheet nb3_raw/ -o work/`          | `contact_sheet.png`, `parts_map.template.json`              |
 | 5    | agent edits the template                   | `parts_map.json`: names, tags, painter order, looks, splits |
 | 6    | `l2d nb3-import …`                         | `layout.json`, `parts/`, `import_report.json`, `qa/`        |
@@ -64,8 +65,12 @@ part's prompt names what covers it, so NB3 knows what to complete.
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Sclera            | Output only the whites of both eyes, complete where the irises cover them. Keep the eye shape and the lid shadow exactly as drawn. Do not draw irises, pupils, lids, or lashes.                                                                                  |
 | Iris              | Output only the irises of both eyes as complete shapes, including the top that the upper eyelid hides. Keep their colours, gradient, and highlights exactly as drawn. Do not add pupils or any dark centre that is not in the input. Do not draw lids or lashes. |
-| Upper lid, lashes | Output only the upper eyelids and upper lashes of both eyes exactly as drawn. Do not change their shape, thickness, or angle.                                                                                                                                    |
+| Upper lid, lashes | Output only the upper eyelids, upper lashes, and eyelid crease lines of both eyes exactly as drawn, without the eyebrows. Do not change their shape, thickness, or angle.                                                                                        |
 | Lower lashes      | Output only the lower lashes of both eyes exactly as drawn.                                                                                                                                                                                                      |
+
+NB3 draws the iris taller than the lashes cover; that is fine, since the rig clips the iris to the
+sclera. Asked for a crease line alone, NB3 returned the eyebrows: keep the crease with the upper lid
+and split it off by rows if you need it as its own layer.
 
 **Mouth kit.** A Method A mouth ([rig-patterns.md](rig-patterns.md) §4) needs an open mouth:
 
@@ -77,6 +82,66 @@ part's prompt names what covers it, so NB3 knows what to complete.
 
 Close-up sheets (several features on a square canvas, such as 2048×2048) are fine for mouth and
 expression variants: register them with anchors (§3).
+
+### API route: `l2d nb3-parts`
+
+```bash
+l2d nb3-parts --plan work/plan.json --source work/source.png --out work/nb3_raw --keychain-service gemini-api-key
+```
+
+`plan.json` lists the calls, run one at a time:
+
+```json
+[
+  {
+    "id": "iris",
+    "prompt": "Output only the irises of both eyes as complete shapes, …"
+  },
+  {
+    "id": "split",
+    "mode": "layers",
+    "prompt": "Decompose this image into 5 separate full-canvas registered layers, …"
+  },
+  {
+    "id": "mouth_open",
+    "prompt": "Output only this character's mouth opened about halfway, …",
+    "refs": ["refs/mouth.png"]
+  }
+]
+```
+
+- `mode: "part"` (default) prepends the shared rules above and asks for a transparent PNG; it
+  writes `<id>.png`. `mode: "layers"` sends the prompt as it is, for NB3's own 3–6 layer split
+  (layer 0 is the background, empty for a cut-out source); it writes `<id>_<n>.png`. Name every
+  layer in the prompt, back to front, as in the example below.
+- `refs` are extra images sent after the source, as paths next to the plan file.
+- Each call sends the source at 2K with the nearest NB3 aspect ratio. A 1530×2720 source is 9:16,
+  and NB3 returns exactly that canvas, registered within 0.2 px. Other sizes get a warning, and
+  `nb3-import` stretches the result back.
+- The key comes from `GEMINI_API_KEY` or `--keychain-service <name>`; it is never printed, logged, or
+  written, and error text is redacted. Requests send `store: false`: by default the API keeps
+  requests (with the artwork) for 55 days.
+- `calls.jsonl` in `--out` records each call's time, images, usage, and list-price estimate. The run
+  stops at the first failed call and prints `--only id,…` to retry the rest; an HTTP 402 means the
+  project's prepaid credits are used up.
+- Cost at list price (December 2026): each 2K image is $0.05, but thinking at `high` adds more. A
+  part call was about $0.13 and 100 s; a 5-layer call was about $0.40 and 250 s.
+
+A layers prompt that worked on a full-body character (IoU 0.9996 after `nb3-import`):
+
+```text
+Decompose this image into 5 separate full-canvas registered layers, keeping every element at its
+EXACT original pixel coordinates and scale (do not re-center, enlarge, or crop any layer): (1) the
+clean, fully inpainted background with the character removed, (2) the long back hair isolated on a
+transparent background, complete where the body, face, and front hair hide it, (3) the body with
+its clothes, legs, shoes, and tail isolated on a transparent background, complete where the hair
+hides it, (4) the face, ears, and neck with the eyes, nose, mouth, and blush isolated on a
+transparent background, complete where the front hair hides it, and (5) the front hair (bangs,
+hair buns, side hair, and the star hair clip) isolated on a transparent background. Keep the
+colours, line weight, and shading exactly as drawn. Add nothing that is not in the input.
+```
+
+Layers give the large groups in one call; the eye and mouth kits still need part calls.
 
 ## 3. `parts_map.json`
 

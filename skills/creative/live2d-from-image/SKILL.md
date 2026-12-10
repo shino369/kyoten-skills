@@ -9,7 +9,7 @@ Convert a character illustration, a multi-part sprite set, or a Nano Banana 3 (N
 
 Two cross-platform CLI scripts handle the deterministic parts of the pipeline:
 
-- `scripts/live2d_pipeline.py` — coordinate mapping, native-pixel re-projection, bilateral eye/brow splitting (front and three-quarter views), single-image Case 2B native-resolution alpha-residual recovery, Case 3 NB3 parts import (`nb3-sheet`, `nb3-import` in `scripts/nb3_parts.py`), cross-platform PSD2Live headless MCP rigging & multi-target export, WebGL viewer patching (independent toggles, parameter sliders), export-loss auditing, and `.moc3` / `.model3.json` / `.physics3.json` validation. Run via `uv` (no global installs).
+- `scripts/live2d_pipeline.py` — coordinate mapping, native-pixel re-projection, bilateral eye/brow splitting (front and three-quarter views), single-image Case 2B native-resolution alpha-residual recovery, Case 3 NB3 parts generation and import (`nb3-parts`, `nb3-sheet`, `nb3-import` in `scripts/nb3_parts.py`), cross-platform PSD2Live headless MCP rigging & multi-target export, WebGL viewer patching (independent toggles, parameter sliders), export-loss auditing, and `.moc3` / `.model3.json` / `.physics3.json` validation. Run via `uv` (no global installs).
 - `scripts/verify_web.mjs` — local static server + headless Playwright WebGL smoke test checking expressions, independent prop toggles, parameter sliders, gaze tracking, optional screenshot capture, and zero console/page errors.
 
 ## Prerequisites
@@ -26,7 +26,7 @@ Two cross-platform CLI scripts handle the deterministic parts of the pipeline:
      - **Windows portable:** `<dir>` containing `app/`, `runtime/bin/java.exe`, and `mcp_proxy.py`
      - **macOS app bundle:** `/Applications/PSD2Live.app` (or `PSD2Live.app/Contents`, auto-probes `Contents/app/resources/mcp_proxy.py` and `Contents/runtime/Contents/Home/bin/java`)
      - **Linux portable:** `<dir>` containing `app/`, `runtime/bin/java`, and `mcp_proxy.py` (or `tools/mcp_proxy.py`)
-4. **Nano Banana 3 access** (Case 3 only) — the Gemini app or Google Flow with a Google account, or Antigravity. The artwork is uploaded to Google: ask the user first, and make sure they hold its rights.
+4. **Nano Banana 3 access** (Case 3 only) — the Gemini app or Google Flow with a Google account, or Antigravity; or, for `l2d nb3-parts`, a paid Gemini API key (no free tier) in `GEMINI_API_KEY` or a macOS keychain item (`security add-generic-password -a "$USER" -s gemini-api-key -w` prompts for the value). Never read, print, or log the key yourself: pass `--keychain-service gemini-api-key` and let the command read it. The artwork is uploaded to Google: ask the user first, and make sure they hold its rights.
 5. **Node.js 24+ & Playwright** (for `scripts/verify_web.mjs`):
    - Install once in the calling workspace: `pnpm add -D playwright && pnpm exec playwright install chromium` (or pass `--channel chrome` to reuse an installed Chrome binary).
 
@@ -107,9 +107,11 @@ Read only the references relevant to the current stage:
 
    - Follow [references/rig-patterns.md](references/rig-patterns.md) for sprite scale/placement calibration, variant alignment, whole-eye tagging pitfalls, Method A mouth, headwear parallax, and prop toggles, and refer to [PSD2Live semantic tags](https://github.com/tsunehimatoi/psd2live/blob/master/docs/en/spec/PSD_LAYER_SPEC.md#semantic-tags) when assigning `"tags"` in `layout.json`.
 
-4. **Nano Banana 3 parts (Case 3):** follow [references/nb3-parts.md](references/nb3-parts.md). Cut out one source per look, have the user generate the parts with its prompt set, then:
+4. **Nano Banana 3 parts (Case 3):** follow [references/nb3-parts.md](references/nb3-parts.md). Cut out one source per look, then get the parts with its prompt set: the user generates them by hand, or `l2d nb3-parts` calls the Gemini API (about $0.13 per part at list price; ask before spending). Then:
 
    ```bash
+   # optional API route: plan.json is [{"id": "iris", "prompt": "Output only the irises …"}, …]
+   l2d nb3-parts --plan "<work_dir>/plan.json" --source "<work_dir>/source.png" --out "<work_dir>/nb3_raw" --keychain-service gemini-api-key
    l2d nb3-sheet "<work_dir>/nb3_raw" -o "<work_dir>/sheet" --name "<model_name>"
    # edit sheet/parts_map.template.json into <work_dir>/parts_map.json (contact_sheet.png shows each input)
    l2d nb3-import "<work_dir>/nb3_raw" --map "<work_dir>/parts_map.json" -o "<work_dir>/layout"
