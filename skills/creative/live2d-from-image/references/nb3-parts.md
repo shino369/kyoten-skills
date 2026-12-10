@@ -21,7 +21,10 @@ prompts in §2.
 | 6    | `l2d nb3-import …`                         | `layout.json`, `parts/`, `import_report.json`, `qa/`        |
 | 7    | `l2d run-p2l --layout …`, `verify_web.mjs` | rigged model, exports, viewer with sliders                  |
 
-Expect 2–3 rounds per part in step 3. Step 6 tells you which parts to generate again.
+Expect 2–3 rounds per part in step 3. NB3 rarely returns exactly the part you asked for: cut extra
+pieces out (by rows or a mask), remove them, or leave them hidden under other parts before you
+generate again. Re-projection fixes colours wherever the part shows, and the rig clips irises to
+the sclera. Step 6 tells you which parts still need work.
 
 ## 2. Prompt Set
 
