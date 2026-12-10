@@ -1,0 +1,67 @@
+import path from 'node:path';
+import { describe, expect, test, vi } from 'vitest';
+import {
+  irodoriVersion,
+  loadConfig,
+  MODEL_PRESETS,
+  resolveModelPreset,
+} from '../config.js';
+
+describe('Irodori-TTS v5 presets', () => {
+  test('should run v5 at 40 steps by default and 16 steps as the faster preset', () => {
+    expect(resolveModelPreset('irodori-tts-v5')).toEqual({
+      preset: 'irodori-tts-v5',
+      model: 'irodori-tts-v5',
+      engine: 'irodori',
+      steps: 40,
+    });
+    expect(resolveModelPreset('IRODORI-TTS-V5-16')).toEqual({
+      preset: 'irodori-tts-v5-16',
+      model: 'irodori-tts-v5',
+      engine: 'irodori',
+      steps: 16,
+    });
+    expect(MODEL_PRESETS['irodori-tts-v5'].summary).toMatch(/v5/);
+  });
+
+  test('should load a v5 preset with its steps and the Irodori voice file', () => {
+    const cfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ model: 'irodori-tts-v5' })),
+      '/home/me'
+    );
+    expect(cfg.model).toBe('irodori-tts-v5');
+    expect(cfg.engine).toBe('irodori');
+    expect(cfg.irodori.steps).toBe(40);
+    expect(cfg.voiceFile).toBe(
+      path.join('/plug', 'voices/echan-irodori.voice.gguf')
+    );
+  });
+
+  test('should keep the v4.1 presets as they are', () => {
+    expect(resolveModelPreset('irodori-tts-mf').model).toBe('irodori-tts-mf');
+    expect(resolveModelPreset('irodori-tts-40')).toMatchObject({
+      model: 'irodori-tts',
+      steps: 40,
+    });
+  });
+});
+
+describe('irodoriVersion', () => {
+  test('should return 5 for a v5 catalog name, quant, or local file', () => {
+    expect(irodoriVersion('irodori-tts-v5')).toBe(5);
+    expect(irodoriVersion('irodori-tts-v5:q4_k')).toBe(5);
+    expect(irodoriVersion('/models/Irodori-TTS-500M-V5-F16.gguf')).toBe(5);
+  });
+
+  test('should return 4 for v4.1 and v4 models', () => {
+    expect(irodoriVersion('irodori-tts-mf')).toBe(4);
+    expect(irodoriVersion('irodori-tts')).toBe(4);
+    expect(irodoriVersion('irodori-tts-large')).toBe(4);
+    expect(irodoriVersion('/models/Irodori-TTS-859M-v4.1-F16.gguf')).toBe(4);
+  });
+
+  test('should look only at the file name, not the folders above it', () => {
+    expect(irodoriVersion('/data/v5/Irodori-TTS-859M-v4.1-F16.gguf')).toBe(4);
+  });
+});

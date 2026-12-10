@@ -101,6 +101,20 @@ export const MODEL_PRESETS = Object.freeze({
     summary:
       'Irodori-TTS v4.1 Small RF (40 steps, highest Small quality, ~2 GB VRAM)',
   },
+  'irodori-tts-v5': {
+    model: 'irodori-tts-v5',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (40),
+    summary:
+      'Irodori-TTS v5 Small (40 steps, best reading, English tags; speech.cpp 0.15.0+)',
+  },
+  'irodori-tts-v5-16': {
+    model: 'irodori-tts-v5',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (16),
+    summary:
+      'Irodori-TTS v5 Small (16 steps, faster first audio; speech.cpp 0.15.0+)',
+  },
   'irodori-tts-large': {
     model: 'irodori-tts-large',
     engine: /** @type {'irodori'} */ ('irodori'),
@@ -258,6 +272,18 @@ export const DEFAULTS = {
 export function detectEngine(model, explicit = 'auto') {
   if (explicit === 'irodori' || explicit === 'drama') return explicit;
   return /irodori/i.test(path.basename(model)) ? 'irodori' : 'drama';
+}
+
+/**
+ * The Irodori-TTS generation a model runs: `5` when its name or file name
+ * contains `v5` (`irodori-tts-v5`, `irodori-tts-v5:q4_k`, a local `…v5….gguf`),
+ * else `4` (v4 and v4.1). Tags and voice design differ between them.
+ *
+ * @param {string} model
+ * @returns {4 | 5}
+ */
+export function irodoriVersion(model) {
+  return /v5/i.test(path.basename(model)) ? 5 : 4;
 }
 
 /**
