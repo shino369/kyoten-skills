@@ -505,6 +505,11 @@ describe('tailSounding', () => {
     expect(tailSounding(take, 48000)).toBe(false);
   });
 
+  test('should return at once for a sample rate too low to hold a 50 ms frame', () => {
+    expect(tailSounding(tone(1), 10)).toBe(false);
+    expect(tailSounding(tone(1), 0)).toBe(false);
+  });
+
   test('should not flag silence, a take under two frames, or an odd byte count', () => {
     expect(tailSounding(Buffer.alloc(96000), 48000)).toBe(false);
     expect(tailSounding(tone(0.08), 48000)).toBe(false);

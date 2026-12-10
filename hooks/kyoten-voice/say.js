@@ -58,6 +58,7 @@ const TAIL_SOUNDING_DB = -35;
  */
 export function tailSounding(pcm, rate) {
   const hop = Math.floor(rate * TAIL_FRAME_SECONDS);
+  if (!(hop >= 1)) return false;
   const frames = Math.floor(Math.floor(pcm.length / 2) / hop);
   if (frames < 2) return false;
   let loudest = 0;
