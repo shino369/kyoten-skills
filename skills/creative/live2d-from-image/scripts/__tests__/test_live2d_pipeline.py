@@ -637,6 +637,8 @@ def test_web_viewer_should_carry_the_slider_panel_and_its_config():
                    'id="params-copy"', 'id="params-json"', "parameterRanges", "globalThis.p2lPlayer"):
         assert marker in text
     assert '"groups": {"Outfit": ["ParamOutfit"]}' in text
+    # verify_web.mjs counts .toggle-btn as toggles: the panel's own buttons must not use that class
+    assert text.count('class="toggle-btn"') == 0 and text.count('class="panel-btn"') == 4
     assert "<script" in lp.build_web_viewer_html({"sliders": True})
 
 

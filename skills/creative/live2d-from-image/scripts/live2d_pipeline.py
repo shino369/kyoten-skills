@@ -608,8 +608,8 @@ def build_web_viewer_html(web_ui: Mapping[str, Any]) -> str:
   .slider span {{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
   nav {{ display: flex; gap: 10px 14px; align-items: center; padding: 8px 12px; flex-wrap: wrap; border-top: 1px solid #ddd; background: #fafafa; }}
   .toggles {{ display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }}
-  .toggle-btn {{ padding: 4px 10px; border: 1px solid #bbb; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; color: #222; }}
-  .toggle-btn[aria-pressed="true"] {{ background: #2b4c7e; color: #fff; border-color: #2b4c7e; }}
+  .toggle-btn, .panel-btn {{ padding: 4px 10px; border: 1px solid #bbb; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; color: #222; }}
+  .toggle-btn[aria-pressed="true"], .panel-btn[aria-pressed="true"] {{ background: #2b4c7e; color: #fff; border-color: #2b4c7e; }}
   .sep {{ width: 1px; height: 20px; background: #d0d0d0; }}
   #error {{ color: #b00020; }}
 </style>
@@ -621,16 +621,16 @@ def build_web_viewer_html(web_ui: Mapping[str, Any]) -> str:
     <aside id="params" hidden>
       <div class="params-bar">
         <label><input id="auto-motion" type="checkbox" checked> Auto motion</label>
-        <button id="physics-reset" type="button" class="toggle-btn">Physics reset</button>
-        <button id="params-reset" type="button" class="toggle-btn">Reset</button>
-        <button id="params-copy" type="button" class="toggle-btn">Copy JSON</button>
+        <button id="physics-reset" type="button" class="panel-btn">Physics reset</button>
+        <button id="params-reset" type="button" class="panel-btn">Reset</button>
+        <button id="params-copy" type="button" class="panel-btn">Copy JSON</button>
       </div>
       <textarea id="params-json" rows="2" readonly placeholder="held sliders as JSON"></textarea>
       <div id="params-groups"></div>
     </aside>
   </div>
   <nav>
-    <button id="params-btn" type="button" class="toggle-btn" aria-pressed="false" hidden>Parameters</button>
+    <button id="params-btn" type="button" class="panel-btn" aria-pressed="false" hidden>Parameters</button>
     <label>Clip <select id="clip"><option value="">(none)</option></select></label>
     <label>Expression <select id="expression"><option value="">(none)</option></select></label>
     <span class="sep"></span>
