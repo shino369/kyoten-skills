@@ -426,3 +426,340 @@ def test_pipeline_should_add_script_folder_to_sys_path_when_missing(monkeypatch)
     mod = lp._load_nb3()
 
     assert mod is nb and sys.path[0] == here
+
+
+# ----------------------------------------------------------------------------- registration
+
+
+def _texture(w: int, h: int, box: tuple[int, int, int, int] | None = None) -> np.ndarray:
+    """A smooth colour texture (ECC needs gradients), opaque inside ``box`` (default: all)."""
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    base = 0.5 + 0.25 * np.sin(xx / 3) * np.cos(yy / 4) + 0.2 * np.sin((xx + yy) / 6)
+    rgb = np.stack([base, 1 - base, 0.5 + 0.4 * np.sin(xx / 5)], axis=-1)
+    arr = np.zeros((h, w, 4), np.uint8)
+    arr[..., :3] = np.clip(rgb * 255, 0, 255).astype(np.uint8)
+    x0, y0, x1, y1 = box or (0, 0, w, h)
+    arr[y0:y1, x0:x1, 3] = 255
+    return arr
+
+
+def _shift(dx: float, dy: float) -> np.ndarray:
+    return np.array([[1.0, 0.0, dx], [0.0, 1.0, dy]])
+
+
+def _apply(m: np.ndarray, pts: list[tuple[float, float]]) -> np.ndarray:
+    p = np.array(pts, np.float64)
+    return p @ np.asarray(m)[:, :2].T + np.asarray(m)[:, 2]
+
+
+def _pm(parts: list[dict], canvas=(200, 300), looks=None) -> dict:
+    """An in-memory parts map like load_parts_map returns (sources are passed separately)."""
+    full = []
+    for p in parts:
+        full.append({"group": "", "tags": [], "looks": None, "register": "canvas", "split": None,
+                     "reproject": True, "check": True, **p})
+    return {"name": "hero", "canvas": "a", "canvas_size": canvas, "looks": looks or {"a": {}, "b": {}},
+            "look_parameter": "ParamOutfit", "face_midline_x": None, "parts": full}
+
+
+def _raw_from_source(source: np.ndarray, truth: np.ndarray, raw_size: tuple[int, int]) -> np.ndarray:
+    """The raw NB3 part whose true raw -> canvas transform is ``truth``."""
+    inverse = nb.invert_affine(truth)
+    return nb.warp_rgba(source, inverse, raw_size)
+
+
+def _fake_ecc(outcomes):
+    """An injected ECC: returns (or raises) the next outcome per call; records the sources it saw."""
+    it = iter(outcomes)
+    seen = []
+
+    def ecc(part, source):
+        seen.append(source)
+        out = next(it)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    ecc.seen = seen
+    return ecc
+
+
+def test_resize_matrix_should_map_pixel_centres_like_cv2_resize():
+    m = nb.resize_matrix((100, 50), (200, 150))
+
+    corners = _apply(m, [(-0.5, -0.5), (99.5, 49.5)])
+
+    np.testing.assert_allclose(corners, [[-0.5, -0.5], [199.5, 149.5]])
+
+
+def test_compose_and_invert_affine_should_round_trip():
+    a = np.array([[1.1, 0.1, 3.0], [-0.05, 0.9, -2.0]])
+    b = _shift(5, 7)
+
+    ab = nb.compose_affine(a, b)
+
+    np.testing.assert_allclose(_apply(ab, [(1, 2)]), _apply(a, _apply(b, [(1, 2)])))
+    np.testing.assert_allclose(nb.compose_affine(nb.invert_affine(ab), ab), np.eye(2, 3), atol=1e-12)
+
+
+def test_similarity_from_anchors_should_map_both_points():
+    part = [(870.0, 980.0), (1190.0, 980.0)]
+    source = [(655.0, 655.0), (795.0, 700.0)]
+
+    m = nb.similarity_from_anchors(part, source)
+
+    np.testing.assert_allclose(_apply(m, part), source, atol=1e-9)
+    assert m[0, 0] == pytest.approx(m[1, 1]) and m[0, 1] == pytest.approx(-m[1, 0])
+
+
+def test_warp_rgba_should_keep_identity_and_not_bleed_transparent_colour():
+    img = np.zeros((20, 20, 4), np.uint8)
+    img[..., 1] = 255  # transparent green must not leak into the edge
+    img[5:15, 5:15] = (255, 0, 0, 255)
+
+    same = nb.warp_rgba(img, np.eye(2, 3), (20, 20))
+    moved = nb.warp_rgba(img, _shift(0.5, 0), (20, 20))
+
+    np.testing.assert_array_equal(same[img[..., 3] > 0], img[img[..., 3] > 0])
+    edge = moved[10, 5]
+    assert 0 < edge[3] < 255 and edge[0] >= 250 and edge[1] <= 5
+    assert moved[0, 0, 3] == 0 and tuple(moved[0, 0, :3]) == (0, 0, 0)
+
+
+def test_warp_rgba_should_area_filter_strong_downscales():
+    stripes = np.zeros((64, 64, 4), np.uint8)
+    stripes[:, ::2, :3] = 255
+    stripes[..., 3] = 255
+
+    small = nb.warp_rgba(stripes, nb.similarity_from_anchors([(0, 0), (64, 0)], [(0, 0), (16, 0)]), (16, 16))
+
+    inner = small[3:13, 3:13, 0].astype(int)
+    assert abs(inner.mean() - 127.5) < 6 and inner.std() < 6
+
+
+def test_match_share_should_count_close_opaque_pixels():
+    src = _rgba(10, 10, (0, 0, 10, 10), color=(100, 100, 100))
+    part = src.copy()
+    part[:5, :, :3] = 140  # 40/255 off: no match
+    part[9, :, 3] = 128  # semi-transparent: not counted
+
+    share, n = nb.match_share(part, src)
+
+    assert n == 90 and share == pytest.approx(40 / 90)
+    assert nb.match_share(_rgba(10, 10), src) == (0.0, 0)
+
+
+def test_describe_refine_should_split_scale_rotation_shear_and_shift():
+    theta = np.radians(2.0)
+    rot = np.array([[np.cos(theta), -np.sin(theta), 0.0], [np.sin(theta), np.cos(theta), 0.0]])
+    shear = np.array([[1.0, np.tan(np.radians(1.5)), 0.0], [0.0, 1.0, 0.0]])
+    scale = np.array([[1.02, 0.0, 0.0], [0.0, 0.97, 0.0]])
+    m = nb.compose_affine(_shift(4, -3), nb.compose_affine(rot, nb.compose_affine(scale, shear)))
+
+    d = nb.describe_refine(m, (0.0, 0.0))
+
+    assert d["scale"] == pytest.approx([1.02, 0.97], abs=1e-6)
+    assert d["rotation_deg"] == pytest.approx(2.0, abs=1e-6)
+    assert d["shear_deg"] == pytest.approx(np.degrees(np.arctan(1.02 * np.tan(np.radians(1.5)) / 0.97)), abs=1e-6)
+    assert d["shift"] == pytest.approx([4.0, -3.0])
+    assert nb.describe_refine(_shift(1, 2), (50.0, 80.0))["shift"] == pytest.approx([1.0, 2.0])
+
+
+@pytest.mark.parametrize(
+    "desc,gain,fragment",
+    [
+        ({"scale": [1.031, 1.0], "rotation_deg": 0, "shear_deg": 0, "shift": [0, 0]}, 0.1, "scale"),
+        ({"scale": [1.0, 0.969], "rotation_deg": 0, "shear_deg": 0, "shift": [0, 0]}, 0.1, "scale"),
+        ({"scale": [1.0, 1.0], "rotation_deg": -1.0, "shear_deg": 0, "shift": [0, 0]}, 0.1, "rotation"),
+        ({"scale": [1.0, 1.0], "rotation_deg": 0, "shear_deg": 1.0, "shift": [0, 0]}, 0.1, "shear"),
+        ({"scale": [1.0, 1.0], "rotation_deg": 0, "shear_deg": 0, "shift": [4.0, 0]}, 0.1, "shift"),
+        ({"scale": [1.0, 1.0], "rotation_deg": 0, "shear_deg": 0, "shift": [0, -6.0]}, 0.1, "shift"),
+        ({"scale": [1.0, 1.0], "rotation_deg": 0, "shear_deg": 0, "shift": [0, 0]}, 0.0049, "gain"),
+    ],
+)
+def test_refine_rejection_should_enforce_each_rule(desc, gain, fragment):
+    assert fragment in nb.refine_rejection(desc, gain, (200, 300))
+
+
+def test_refine_rejection_should_accept_within_limits():
+    desc = {"scale": [1.03, 0.97], "rotation_deg": 0.99, "shear_deg": -0.99, "shift": [3.9, -5.9]}
+
+    assert nb.refine_rejection(desc, 0.005, (200, 300)) is None
+
+
+def test_ecc_refine_should_recover_a_shift_on_a_cropped_region():
+    src = _texture(200, 300, (40, 60, 160, 240))
+    part = nb.warp_rgba(src, _shift(-2.5, 1.5), (200, 300))
+
+    refine = nb.ecc_refine(part, src)
+
+    np.testing.assert_allclose(_apply(refine, [(100, 150)]), [[102.5, 148.5]], atol=0.2)
+
+
+def test_ecc_refine_should_raise_when_overlap_is_too_small_or_ecc_fails():
+    src = _texture(60, 60)
+    tiny = _rgba(60, 60, (0, 0, 5, 5))
+    flat = _rgba(60, 60, (0, 0, 60, 60), color=(90, 90, 90))
+
+    with pytest.raises(nb.RefineError, match="too few"):
+        nb.ecc_refine(tiny, src)
+    with pytest.raises(nb.RefineError, match="ECC"):
+        nb.ecc_refine(flat, src)
+
+
+def test_register_should_recover_non_uniform_scale_and_shift_within_half_a_pixel():
+    canvas = (200, 300)
+    src = _texture(*canvas, (30, 40, 170, 260))
+    raw_size = (188, 291)
+    truth = nb.compose_affine(_shift(2.6, -1.8), nb.resize_matrix(raw_size, canvas))
+    raw = _raw_from_source(src, truth, raw_size)
+    pm = _pm([{"input": "body.png", "id": "body"}], canvas)
+
+    regs = nb.register_parts(pm, {"body": nb.RawInput("body.png", "body", raw, True)}, {"a": src, "b": src})
+
+    reg = regs["body"]
+    assert reg.method == "ecc" and reg.reason is None and reg.group == "188x291"
+    corners = [(0, 0), (raw_size[0], 0), (0, raw_size[1]), raw_size]
+    assert np.abs(_apply(reg.matrix, corners) - _apply(truth, corners)).max() < 0.5
+    assert reg.match > reg.match_resize + 0.005
+
+
+def test_register_should_reject_a_worse_refine_and_fall_back_to_the_group_median():
+    canvas = (200, 300)
+    src = _texture(*canvas, (30, 40, 170, 260))
+    raw_size = (190, 295)
+    resize = nb.resize_matrix(raw_size, canvas)
+    off_a, off_b, off_c = _shift(1.0, 0.0), _shift(2.0, 1.0), _shift(3.0, 2.0)
+    truths = {"a": off_a, "b": off_b, "c": off_c, "hidden": off_b, "aligned": np.eye(2, 3)}
+    raws = {k: _raw_from_source(src, nb.compose_affine(t, resize), raw_size) for k, t in truths.items()}
+    mapping = {k: nb.RawInput(f"{k}.png", k, v, True) for k, v in raws.items()}
+    pm = _pm([{"input": f"{k}.png", "id": k} for k in raws], canvas)
+    # "hidden": ECC fails; "aligned": ECC returns a shift that makes it worse.
+    ecc = _fake_ecc([off_a, off_b, off_c, nb.RefineError("ECC did not converge"), _shift(3.0, 0.0)])
+
+    regs = nb.register_parts(pm, mapping, {"a": src, "b": src}, ecc=ecc)
+
+    assert [regs[k].method for k in "abc"] == ["ecc"] * 3
+    hidden = regs["hidden"]
+    assert hidden.method == "group" and hidden.reason == "ECC did not converge"
+    np.testing.assert_allclose(hidden.matrix, nb.compose_affine(off_b, resize))  # median of a, b, c
+    assert hidden.match > hidden.match_resize
+    report = hidden.report()
+    assert report["method"] == "group" and report["group"] == "190x295" and len(report["matrix"]) == 2
+    json.dumps(report)
+
+
+def test_register_should_keep_plain_resize_when_the_group_median_lowers_the_match():
+    canvas = (200, 300)
+    src = _texture(*canvas, (30, 40, 170, 260))
+    raw_size = (190, 295)
+    resize = nb.resize_matrix(raw_size, canvas)
+    truths = {"a": _shift(2.0, 1.0), "aligned": np.eye(2, 3)}
+    raws = {k: _raw_from_source(src, nb.compose_affine(t, resize), raw_size) for k, t in truths.items()}
+    mapping = {k: nb.RawInput(f"{k}.png", k, v, True) for k, v in raws.items()}
+    pm = _pm([{"input": f"{k}.png", "id": k} for k in raws], canvas)
+    ecc = _fake_ecc([_shift(2.0, 1.0), _shift(3.0, 0.0)])
+
+    regs = nb.register_parts(pm, mapping, {"a": src, "b": src}, ecc=ecc)
+
+    aligned = regs["aligned"]
+    assert aligned.method == "resize" and aligned.match == aligned.match_resize
+    assert "gain" in aligned.reason and "group median" in aligned.reason
+    assert aligned.refine["shift"] == pytest.approx([3.0, 0.0])
+    np.testing.assert_allclose(aligned.matrix, resize)
+
+
+def test_register_should_keep_plain_resize_when_no_part_in_the_group_is_accepted():
+    canvas = (200, 300)
+    src = _texture(*canvas)
+    raw = _raw_from_source(src, nb.resize_matrix((190, 295), canvas), (190, 295))
+    other = _raw_from_source(src, nb.resize_matrix((180, 280), canvas), (180, 280))
+    mapping = {
+        "hair": nb.RawInput("hair.png", "hair", raw, True),
+        "shoe": nb.RawInput("shoe.png", "shoe", other, True),
+    }
+    pm = _pm([{"input": "hair.png", "id": "hair"}, {"input": "shoe.png", "id": "shoe"}], canvas)
+    ecc = _fake_ecc([nb.RefineError("ECC did not converge"), np.eye(2, 3)])
+
+    regs = nb.register_parts(pm, mapping, {"a": src, "b": src}, ecc=ecc)
+
+    assert regs["hair"].method == "resize" and regs["hair"].reason == "ECC did not converge"
+    assert regs["hair"].refine is None
+    np.testing.assert_allclose(regs["hair"].matrix, nb.resize_matrix((190, 295), canvas))
+    assert regs["shoe"].method == "resize" and "gain" in regs["shoe"].reason
+
+
+def test_register_should_measure_an_empty_part_around_the_canvas_centre_and_reject_it():
+    canvas = (40, 60)
+    pm = _pm([{"input": "e.png", "id": "empty"}], canvas)
+    ecc = _fake_ecc([_shift(0.5, 0.0)])
+    empty = nb.RawInput("e.png", "e", _rgba(*canvas), True)
+
+    regs = nb.register_parts(pm, {"empty": empty}, {"a": _texture(*canvas)}, ecc=ecc)
+
+    assert regs["empty"].method == "resize" and "gain" in regs["empty"].reason
+    assert regs["empty"].refine["shift"] == pytest.approx([0.5, 0.0])
+    json.dumps(regs["empty"].report())
+
+
+def test_register_should_use_the_part_look_source():
+    canvas = (40, 60)
+    src_a, src_b = _texture(*canvas), _texture(*canvas)[::-1].copy()
+    part = nb.RawInput("p.png", "p", _texture(*canvas), True)
+    pm = _pm(
+        [
+            {"input": "p.png", "id": "every"},
+            {"input": "p.png", "id": "only_b", "looks": ["b"]},
+            {"input": "p.png", "id": "both", "looks": ["b", "a"]},
+        ],
+        canvas,
+    )
+    ecc = _fake_ecc([nb.RefineError("x")] * 3)
+
+    nb.register_parts(pm, {"every": part, "only_b": part, "both": part}, {"a": src_a, "b": src_b}, ecc=ecc)
+
+    assert [s is src_a for s in ecc.seen] == [True, False, True]
+
+
+def test_register_should_place_anchor_and_none_parts_without_ecc():
+    canvas = (200, 300)
+    src = _texture(*canvas)
+    sheet = nb.warp_rgba(src, nb.similarity_from_anchors([(60, 80), (140, 80)], [(0, 0), (160, 0)]), (256, 256))
+    anchors = {"anchors": {"part": [(0.0, 0.0), (160.0, 0.0)], "source": [(60.0, 80.0), (140.0, 80.0)]}}
+    pm = _pm(
+        [
+            {"input": "face.png", "id": "mouth", "register": anchors},
+            {"input": "psd:0", "id": "body", "register": "none"},
+        ],
+        canvas,
+    )
+    mapping = {"mouth": nb.RawInput("face.png", "face", sheet, True), "body": nb.RawInput("psd:0", "b", src, True)}
+
+    regs = nb.register_parts(pm, mapping, {"a": src, "b": src}, ecc=_fake_ecc([]))
+
+    mouth, body = regs["mouth"], regs["body"]
+    assert mouth.method == "anchors" and mouth.group is None and mouth.match > 0.9
+    np.testing.assert_allclose(_apply(mouth.matrix, [(160, 0)]), [[140, 80]])
+    assert body.method == "none" and body.match == 1.0
+    np.testing.assert_array_equal(body.matrix, np.eye(2, 3))
+
+
+def test_register_none_should_reject_a_part_on_another_canvas():
+    pm = _pm([{"input": "x.png", "id": "x", "register": "none"}], (40, 60))
+
+    with pytest.raises(ValueError, match="register"):
+        nb.register_parts(pm, {"x": nb.RawInput("x.png", "x", _rgba(30, 60), True)}, {"a": _rgba(40, 60)})
+
+
+def test_should_explain_how_to_get_opencv_when_it_is_missing(monkeypatch):
+    real = nb.importlib.import_module
+
+    def fake(name):
+        if name == "cv2":
+            raise ImportError("no cv2")
+        return real(name)
+
+    monkeypatch.setattr(nb.importlib, "import_module", fake)
+
+    with pytest.raises(ValueError, match="opencv-python-headless"):
+        nb.warp_rgba(_rgba(2, 2), np.eye(2, 3), (2, 2))
