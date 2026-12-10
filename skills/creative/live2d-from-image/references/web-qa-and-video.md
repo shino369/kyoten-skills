@@ -63,7 +63,7 @@ Add `"sliders": true` (or `{"groups": {...}, "hide": [...]}`) to `web_ui` for a 
 ```
 
 - One slider per `player.parameterRanges()` entry (min, max, default), grouped by id prefix: Angle, Eye, Brow, Mouth, Body, Hair, then Other. `groups` maps a label to exact ids and comes first; `hide` drops ids.
-- A touched slider is held: `update(dt)` re-asserts it after the toggles, so it wins over a toggle on the same parameter. **Reset** releases every held slider.
+- A touched slider is held: `update(dt)` re-asserts it after the toggles. Clicking a toggle releases the held sliders on the parameters that click changes and moves them to the toggle's value, so the later write wins. **Reset** releases every held slider. Physics outputs (such as short-ID hair sway) are rewritten by physics every frame, so leave them out of `sliders.groups` or `hide` them.
 - **Auto motion** switches blink, breathing, and gaze (`player.behaviors(7)` / `0`). The runtime applies behaviors on top of `setParameter`, so untick it to pose angles and eyes.
 - **Physics reset** calls `resetSimulation()`. **Copy JSON** writes the held values as `{"ParamX": v}` into the panel (and the clipboard), ready for `expressions.json` entries or `extra_poses.json`.
 - The viewer sets `globalThis.p2lPlayer` for QA scripts.

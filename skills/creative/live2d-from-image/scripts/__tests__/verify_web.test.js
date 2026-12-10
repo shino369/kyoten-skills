@@ -927,6 +927,22 @@ export class P2LPlayer {
         '{"ParamAngleX":12,"ParamOutfit":1}'
       );
 
+      // A toggle click is the later write: it releases the held slider on its parameter only
+      const pop = byId.toggles.children[0];
+      pop.onclick();
+      pop.onclick();
+      stub.calls.params.length = 0;
+      stub.createdPlayer.update(1 / 60);
+      const outfitAfter = stub.calls.params.filter(
+        (p) => p[0] === 'ParamOutfit'
+      );
+      expect(outfitAfter.at(-1)).toEqual(['ParamOutfit', 0]);
+      expect(stub.calls.params).toContainEqual(['ParamAngleX', 12]);
+      expect(sliders.ParamOutfit[1].value).toBe('0');
+      expect(sliders.ParamOutfit[2].textContent).toBe('0.00');
+      byId['params-copy'].onclick();
+      expect(byId['params-json'].value).toBe('{"ParamAngleX":12}');
+
       byId['params-reset'].onclick();
       expect(angle.value).toBe('0');
       expect(angleOut.textContent).toBe('0.00');

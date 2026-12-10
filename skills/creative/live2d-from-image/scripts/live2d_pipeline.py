@@ -577,7 +577,8 @@ def build_web_viewer_html(web_ui: Mapping[str, Any]) -> str:
     """Build export_web/index.html with independent ON/OFF prop/pose toggles.
 
     ``web_ui.sliders`` adds a Parameters side panel: one held slider per runtime parameter,
-    grouped by id prefix, with Auto motion, Physics reset, Reset and Copy JSON.
+    grouped by id prefix, with Auto motion, Physics reset, Reset and Copy JSON. A toggle click
+    releases the held sliders on the parameters it changes (the later write wins).
     """
     _check_slider_config(web_ui.get("sliders"))
     title = html.escape(str(web_ui.get("title", "Live2D Viewer")))
@@ -687,6 +688,18 @@ try {{
     for (const [pid, val] of paramVals.entries()) {{
       player.setParameter(pid, val);
     }}
+    return paramVals;
+  }};
+  const held = new Map();
+  const sliderOf = new Map();
+  // A toggle click is the later write: release held sliders on the parameters it changed.
+  const release = (pid, value) => {{
+    held.delete(pid);
+    const el = sliderOf.get(pid);
+    if (el) {{
+      el[0].value = String(value);
+      el[1].textContent = value.toFixed(2);
+    }}
   }};
   const syncButtons = () => {{
     enforceRequires();
@@ -702,6 +715,7 @@ try {{
     btn.textContent = t.label;
     btn.setAttribute("aria-pressed", "false");
     btn.onclick = () => {{
+      const before = new Map(activeState);
       const next = !activeState.get(t.id);
       if (next) {{
         const visited = new Set([t.id]);
@@ -729,12 +743,14 @@ try {{
       }}
       activeState.set(t.id, next);
       syncButtons();
-      applyParams();
+      const vals = applyParams();
+      for (const other of WEB_UI.toggles || []) {{
+        if (before.get(other.id) !== activeState.get(other.id)) release(other.parameter, vals.get(other.parameter));
+      }}
     }};
     buttons.push([btn, t]);
     togglesEl.appendChild(btn);
   }}
-  const held = new Map();
   let autoMotion = true;
   if (WEB_UI.sliders) {{
     const cfg = WEB_UI.sliders === true ? {{}} : WEB_UI.sliders;
@@ -778,6 +794,7 @@ try {{
         row.appendChild(out);
         fieldset.appendChild(row);
         sliderEls.push([input, out, r]);
+        sliderOf.set(r.id, [input, out]);
       }}
       groupsEl.appendChild(fieldset);
     }}
