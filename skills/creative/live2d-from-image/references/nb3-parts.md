@@ -217,9 +217,10 @@ keys. Edit the template into `parts_map.json`:
   of the first part tagged `face`, or `face_midline_x` at the top level.
 - `check: false`: the part is not in the source (an open mouth, a closed eye). It is registered and
   written, but left out of the look composite, the occluders, colour match, re-projection, and
-  every check. `reproject: false` keeps NB3's pixels on a part that is checked. Set it on
-  translucent overlays such as blush: the source pixel there already holds the overlay over the
-  face, so re-projecting it into the overlay applies the overlay twice.
+  every check. `reproject: false` keeps the part's own pixels on a part that is checked: no colour
+  match and no re-projection. Set it on translucent overlays such as blush (the source pixel there
+  already holds the overlay over the face, so re-projecting it applies the overlay twice), and on
+  parts shared by looks whose sources differ, to keep one drawing in every look.
 - `layout: false`: the opposite. The part is in the source and covers what is under it, but is not
   written to `layout.json`. A Method A mouth needs both: the closed mouth with `layout: false` (so
   the face base under it keeps NB3's skin instead of a re-projected closed mouth), and the open

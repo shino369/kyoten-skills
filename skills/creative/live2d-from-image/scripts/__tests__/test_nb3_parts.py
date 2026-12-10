@@ -1051,6 +1051,25 @@ def test_import_should_keep_nb3_pixels_on_parts_with_reproject_off(tmp_path):
     assert body["match_after"] == body["match_before"] < 0.9
 
 
+def test_import_should_not_colour_match_parts_with_reproject_off(tmp_path):
+    pm, inputs, _ = _body_hair_scene(tmp_path)
+    data = json.loads((tmp_path / "parts_map.json").read_text(encoding="utf-8"))
+    data["parts"][0]["reproject"] = False
+    pm = nb.load_parts_map(_write_map(tmp_path, data))
+    raw = inputs[0].image.copy()
+    out = tmp_path / "out"
+
+    report = nb.import_parts(pm, inputs, out)
+
+    assert report["parts"]["body"]["colour"] == {"applied": False, "reason": "reproject is off"}
+    layer = next(lay for lay in json.loads((out / "layout.json").read_text(encoding="utf-8"))["layers"]
+                 if lay["id"] == "body")
+    x, y = int(layer["rect"]["left"]), int(layer["rect"]["top"])
+    png = np.asarray(Image.open(out / layer["image"]["path"]).convert("RGBA"))
+    window = raw[y:y + png.shape[0], x:x + png.shape[1]]
+    assert np.array_equal(png[..., :3][png[..., 3] > 0], window[..., :3][png[..., 3] > 0])
+
+
 def _split_scene(tmp_path: Path, eye_boxes, *, midline=None, with_face=True):
     source = _paint(np.zeros((H, W, 4), np.uint8), (30, 20, 90, 80), (230, 200, 180))
     eye = np.zeros((H, W, 4), np.uint8)

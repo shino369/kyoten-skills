@@ -729,6 +729,8 @@ def _visible_match(p: Placed, look: str, source: np.ndarray) -> float | None:
 def _colour_match(p: Placed, sources: dict[str, np.ndarray], enabled: bool) -> dict[str, Any]:
     if not p.part["check"]:
         return {"applied": False, "reason": "check is off"}
+    if not p.part["reproject"]:  # the part keeps its own pixels, so its colours stay too
+        return {"applied": False, "reason": "reproject is off"}
     if not enabled:
         return {"applied": False, "reason": "off"}
     part_px, src_px = [], []
