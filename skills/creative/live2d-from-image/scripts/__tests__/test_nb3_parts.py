@@ -108,6 +108,7 @@ def test_should_fill_defaults_and_resolve_sources_when_map_is_valid(tmp_path):
         "reproject": True,
         "check": True,
         "layout": True,
+        "variant": None,
     }
     assert hair["looks"] == ["a"]
     assert hair["group"] == "" and hair["tags"] == []
@@ -235,6 +236,18 @@ def _mutations():
         ("reproject", setter(["parts", 0, "reproject"], "yes"), "parts[0].reproject"),
         ("check", setter(["parts", 0, "check"], 1), "parts[0].check"),
         ("layout", setter(["parts", 0, "layout"], "no"), "parts[0].layout"),
+        ("variant-type", setter(["parts", 0, "variant"], "ParamEyeExpr"), "parts[0].variant"),
+        ("variant-kind", setter(["parts", 0, "variant"], {"type": "blend", "parameter": "P"}), "parts[0].variant"),
+        ("variant-keys", setter(["parts", 0, "variant"], {"type": "toggle", "parameter": "P", "x": 1}), "parts[0].variant"),
+        ("variant-param", setter(["parts", 0, "variant"], {"type": "toggle", "parameter": "Param X"}), "parameter"),
+        ("variant-no-id", setter(["parts", 0, "variant"], {"type": "switch", "parameter": "P"}), "switch_id"),
+        ("variant-neg-id", setter(["parts", 0, "variant"], {"type": "switch", "parameter": "P", "switch_id": -1}),
+         "switch_id"),
+        ("variant-bool-id", setter(["parts", 0, "variant"], {"type": "switch", "parameter": "P", "switch_id": True}),
+         "switch_id"),
+        ("variant-toggle-id", setter(["parts", 0, "variant"], {"type": "toggle", "parameter": "P", "switch_id": 1}),
+         "switch_id"),
+        ("variant-one-look", setter(["parts", 1, "variant"], {"type": "toggle", "parameter": "P"}), "every look"),
     ]
 
 
@@ -1102,6 +1115,22 @@ def test_import_should_split_bilateral_parts_at_the_face_midline(tmp_path):
 
 
 ALPHA_TRACE = 5
+
+
+def test_import_should_pass_a_part_variant_to_every_layer_of_it(tmp_path):
+    pm, inputs = _split_scene(tmp_path, [(40, 40, 50, 50), (70, 40, 80, 50)])
+    data = json.loads((tmp_path / "parts_map.json").read_text(encoding="utf-8"))
+    data["parts"][1]["variant"] = {"type": "switch", "parameter": "ParamEyeExpr", "switch_id": 0}
+    data["parts"][0]["variant"] = {"type": "toggle", "parameter": "ParamFace"}
+    pm = nb.load_parts_map(_write_map(tmp_path, data))
+    out = tmp_path / "out"
+
+    nb.import_parts(pm, inputs, out)
+
+    layers = {lay["id"]: lay for lay in json.loads((out / "layout.json").read_text(encoding="utf-8"))["layers"]}
+    expr = {"type": "switch", "parameter": "ParamEyeExpr", "switch_id": 0}
+    assert layers["eye_white_r"]["variant"] == expr and layers["eye_white_l"]["variant"] == expr
+    assert layers["face"]["variant"] == {"type": "toggle", "parameter": "ParamFace"}
 
 
 def test_import_should_drop_trace_alpha_before_cropping_and_finding_the_midline(tmp_path):

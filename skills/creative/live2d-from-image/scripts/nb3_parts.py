@@ -73,7 +73,7 @@ QA_PANEL_H = 1000
 
 _TOP_KEYS = {"format", "version", "name", "canvas", "looks", "look_parameter", "face_midline_x", "parts", "inputs"}
 _LOOK_KEYS = {"source", "switch_id"}
-_PART_KEYS = {"input", "id", "group", "tags", "looks", "register", "split", "reproject", "check", "layout"}
+_PART_KEYS = {"input", "id", "group", "tags", "looks", "register", "split", "reproject", "check", "layout", "variant"}
 
 
 @dataclass
@@ -156,6 +156,25 @@ def _parse_input(raw: Any, where: str) -> str:
     return raw
 
 
+def _parse_variant(raw: Any, where: str, in_every_look: bool) -> dict[str, Any] | None:
+    """An optional layout variant (expression or prop switch) for a part that is in every look."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or raw.get("type") not in ("switch", "toggle"):
+        _fail(where, 'must be {"type": "switch" | "toggle", "parameter": …}')
+    _check_keys(raw, {"type", "parameter", "switch_id"}, where)
+    if not isinstance(raw.get("parameter"), str) or not ID_RE.match(raw["parameter"]):
+        _fail(f"{where}.parameter", "must be a parameter id such as ParamEyeExpr")
+    switch_id = raw.get("switch_id")
+    if raw["type"] == "switch" and (not isinstance(switch_id, int) or isinstance(switch_id, bool) or switch_id < 0):
+        _fail(f"{where}.switch_id", "a switch needs an integer switch_id >= 0")
+    if raw["type"] == "toggle" and "switch_id" in raw:
+        _fail(f"{where}.switch_id", "a toggle takes no switch_id")
+    if not in_every_look:
+        _fail(where, "needs a part in every look (a part in some looks already switches on the look parameter)")
+    return dict(raw)
+
+
 def _parse_part(raw: Any, i: int, looks: dict[str, Any], seen: set[str]) -> dict[str, Any]:
     where = f"parts[{i}]"
     if not isinstance(raw, dict):
@@ -202,6 +221,8 @@ def _parse_part(raw: Any, i: int, looks: dict[str, Any], seen: set[str]) -> dict
         "reproject": flags["reproject"],
         "check": flags["check"],
         "layout": flags["layout"],
+        "variant": _parse_variant(raw.get("variant"), f"{where}.variant",
+                                  part_looks is None or set(part_looks) == set(looks)),
     }
 
 
@@ -620,10 +641,11 @@ def part_looks(pm: dict[str, Any], part: dict[str, Any]) -> list[str]:
 
 
 def layer_variants(pm: dict[str, Any], part: dict[str, Any]) -> list[tuple[str, dict[str, Any] | None]]:
-    """(id suffix, variant) per layer: none for every look, one switch for one look, ``@look`` per look."""
+    """(id suffix, variant) per layer: the part's own variant (or none) for every look, one switch for
+    one look, ``@look`` per look."""
     looks = part_looks(pm, part)
     if len(looks) == len(pm["looks"]):
-        return [("", None)]
+        return [("", part.get("variant"))]
 
     def switch(name: str) -> dict[str, Any]:
         return {"type": "switch", "parameter": pm["look_parameter"], "switch_id": pm["looks"][name]["switch_id"]}

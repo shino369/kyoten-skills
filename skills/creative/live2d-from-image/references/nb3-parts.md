@@ -226,6 +226,11 @@ keys. Edit the template into `parts_map.json`:
   the face base under it keeps NB3's skin instead of a re-projected closed mouth), and the open
   mouth, tagged `["mouth", "open"]`, with `check: false` and `reproject: false`. Anything else
   drawn on the closed-mouth layer (a dot under the nose, say) goes with it.
+- `variant` passes a layout variant through to every layer of the part: an expression or prop
+  switch such as `{"type": "switch", "parameter": "ParamEyeExpr", "switch_id": 1}` on an
+  expression sheet's eyes, and `switch_id: 0` on the live eyes, brows, and mouth it replaces
+  ([rig-patterns.md](rig-patterns.md) §3). Only parts in every look take one: a part in some
+  looks already switches on `look_parameter`.
 - `tags` and `group` pass through to `layout.json` ([PSD2Live semantic tags](https://github.com/tsunehimatoi/psd2live/blob/master/docs/en/spec/PSD_LAYER_SPEC.md#semantic-tags)).
   For NB3 sets: `["ear"]`, `["tail"]`, `["face", "detail"]` (blush), `["neck", "accessory"]`
   (choker), `["hair", "back"]` (back hair, cap, twin tails), `["hair", "front"]` (bangs, side
