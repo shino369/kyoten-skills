@@ -272,7 +272,7 @@ def load_parts_map(path: Path) -> dict[str, Any]:
         _fail("name", "must be a non-empty string")
     looks = _parse_looks(data.get("looks"), Path(path).resolve().parent)
     canvas = data.get("canvas")
-    if canvas not in looks:
+    if not isinstance(canvas, str) or canvas not in looks:
         _fail("canvas", f"must name one of the looks {sorted(looks)}")
     look_parameter = data.get("look_parameter", "ParamOutfit")
     if not isinstance(look_parameter, str) or not ID_RE.match(look_parameter):

@@ -185,6 +185,7 @@ def _mutations():
         ("switch-neg", setter(["looks", "b", "switch_id"], -1), "switch_id"),
         ("switch-dup", setter(["looks", "b", "switch_id"], 0), "switch_id"),
         ("canvas-unknown", setter(["canvas"], "zzz"), "canvas"),
+        ("canvas-type", setter(["canvas"], ["a"]), "canvas"),
         ("look-param", setter(["look_parameter"], "Param Outfit"), "look_parameter"),
         ("midline-type", setter(["face_midline_x"], "20"), "face_midline_x"),
         ("midline-bool", setter(["face_midline_x"], True), "face_midline_x"),
