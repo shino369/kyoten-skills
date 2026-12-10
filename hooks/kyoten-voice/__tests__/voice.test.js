@@ -2,9 +2,11 @@ import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import { DEFAULTS } from '../config.js';
 import {
+  applyAsrConfig,
   applyModelConfig,
   applyVoiceConfig,
   applyVoicePreset,
+  asrLines,
   candidateRequests,
   engineArgs,
   importArgs,
@@ -738,6 +740,54 @@ describe('applyVoicePreset', () => {
     });
     expect(() => applyVoicePreset('/plug', 'echan', { fs: fake })).toThrow(
       'denied'
+    );
+  });
+});
+
+describe('applyAsrConfig', () => {
+  /** @param {object} current */
+  const files = (current) => {
+    const fake = {
+      written: '',
+      readFileSync: vi.fn(() => JSON.stringify(current)),
+      writeFileSync: vi.fn((_p, data) => {
+        fake.written = String(data);
+      }),
+    };
+    return fake;
+  };
+
+  test.each([
+    ['qwen', 'qwen3-asr-0.6b'],
+    ['cohere', 'cohere-transcribe-2.0'],
+    [' Cohere-Transcribe-2.0 ', 'cohere-transcribe-2.0'],
+    ['qwen3-asr-0.6b', 'qwen3-asr-0.6b'],
+    ['off', false],
+  ])('should write %s as asr %s and keep other settings', (choice, asr) => {
+    const fake = files({ jev: false, asr: null });
+    expect(applyAsrConfig('/plug', choice, { fs: fake })).toEqual({ asr });
+    expect(JSON.parse(fake.written)).toEqual({ jev: false, asr });
+  });
+
+  test('should refuse other names so a typo never stops the engine from loading', () => {
+    const fake = files({});
+    expect(() => applyAsrConfig('/plug', 'cohre', { fs: fake })).toThrow(
+      /unknown checker "cohre".*qwen, cohere, off.*config\.json/
+    );
+    expect(fake.writeFileSync).not.toHaveBeenCalled();
+  });
+});
+
+describe('asrLines', () => {
+  test('should show the active checker and the choices', () => {
+    const lines = asrLines({ ...config, asr: 'cohere-transcribe-2.0' });
+    expect(lines[0]).toBe('checker: cohere-transcribe-2.0');
+    expect(lines.slice(1).join('\n')).toMatch(/qwen.*\n.*cohere.*\n.*off/);
+  });
+
+  test('should say when the checker is off', () => {
+    expect(asrLines({ ...config, asr: null })[0]).toBe(
+      'checker: off (takes play without the ASR check)'
     );
   });
 });

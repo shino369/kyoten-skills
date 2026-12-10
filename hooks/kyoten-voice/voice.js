@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | voice [name] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]
+ * voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | voice [name] | asr [qwen|cohere|off] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]
  *
  * The engine (speech serve) runs only when the user turns it on;
  * the Stop hook never starts it. With style.tagger "local", `on` also starts
@@ -616,6 +616,68 @@ export function applyVoicePreset(dir, name, deps = {}) {
   return { voice, customVoiceFile };
 }
 
+/** `voice.js asr` choices: the take checker's ASR model, or false (off). */
+const ASR_CHOICES = Object.freeze({
+  qwen: {
+    asr: 'qwen3-asr-0.6b',
+    summary: 'Qwen3-ASR 0.6B (default, ~1.1 GiB, flags more cut endings)',
+  },
+  cohere: {
+    asr: 'cohere-transcribe-2.0',
+    summary:
+      'Cohere Transcribe 2.0 (~2.5 GiB, fewer false alarms, fills in cut endings)',
+  },
+  off: {
+    asr: /** @type {false} */ (false),
+    summary: 'no ASR check: takes play as soon as they are made',
+  },
+});
+
+/**
+ * Write the take checker to `<dir>/config.json` (`voice.js asr <choice>`).
+ * Only the listed choices and their model names are accepted: a mistyped
+ * model would stop `speech serve` from loading. Other ASR models can still be
+ * set as `asr` in config.json.
+ *
+ * @param {string} dir
+ * @param {string} choice
+ * @param {{ fs?: Pick<typeof fs, 'readFileSync' | 'writeFileSync'> }} [deps]
+ * @returns {{ asr: string | false }}
+ */
+export function applyAsrConfig(dir, choice, deps = {}) {
+  const files = deps.fs ?? fs;
+  const key = choice.trim().toLowerCase();
+  const found = Object.values(ASR_CHOICES).find((c) => c.asr === key);
+  const asr = Object.hasOwn(ASR_CHOICES, key)
+    ? ASR_CHOICES[/** @type {keyof typeof ASR_CHOICES} */ (key)].asr
+    : found?.asr;
+  if (asr === undefined) {
+    throw new Error(
+      `unknown checker "${choice}" (choices: ${Object.keys(ASR_CHOICES).join(', ')}); set another ASR model as "asr" in config.json`
+    );
+  }
+  const configPath = path.join(dir, 'config.json');
+  const next = { ...readUserConfig(configPath, files), asr };
+  files.writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`);
+  return { asr };
+}
+
+/**
+ * Format the checker choices for `voice.js asr`.
+ *
+ * @param {VoiceConfig} config
+ * @returns {string[]}
+ */
+export function asrLines(config) {
+  return [
+    `checker: ${config.asr ?? 'off (takes play without the ASR check)'}`,
+    'choices (pass to `voice.js asr <choice>`):',
+    ...Object.entries(ASR_CHOICES).map(
+      ([key, info]) => `  ${key.padEnd(18)} ${info.summary}`
+    ),
+  ];
+}
+
 /**
  * Format the voice preset list for `voice.js voice`.
  *
@@ -969,6 +1031,29 @@ async function main() {
     }
     return 0;
   }
+  if (command === 'asr') {
+    if (rest.length === 0) {
+      console.log(asrLines(config).join('\n'));
+      return 0;
+    }
+    const prev = config;
+    const applied = applyAsrConfig(DIR, rest.join(' '));
+    config = loadConfig(DIR);
+    console.log(`config.json updated: asr=${JSON.stringify(applied.asr)}`);
+    if (!(await engineUp(config.port))) {
+      console.log('engine is down: run voice.js on to start it');
+    } else if (prev.asr !== config.asr) {
+      console.log(
+        await reloadEngine(config, STATE_DIR, {
+          up: () => engineUp(config.port),
+          spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+          writePid,
+          exists: (f) => fs.existsSync(f),
+        })
+      );
+    }
+    return 0;
+  }
   if (command === 'on') {
     const opts = parseModelOptions(rest);
     let reloaded = false;
@@ -1192,7 +1277,7 @@ async function main() {
     return 0;
   }
   console.error(
-    'usage: voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | voice [name] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]'
+    'usage: voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | voice [name] | asr [qwen|cohere|off] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]'
   );
   return 1;
 }

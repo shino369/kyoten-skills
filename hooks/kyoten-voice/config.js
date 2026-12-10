@@ -234,7 +234,9 @@ export const DEFAULTS = {
   synthTimeoutMs: 45000,
   verifyTakes: true,
   /**
-   * ASR model the engine also loads to check each take for lost words (design §6); null: off.
+   * ASR model the engine also loads to check each take for lost words (design §6):
+   * `qwen3-asr-0.6b` or `cohere-transcribe-2.0` (any `speech models` name passes
+   * through); null or false: off, so takes play without waiting for the check.
    * A check that takes longer than asrTimeoutMs gives no answer, and the take plays.
    */
   asr: /** @type {string | null} */ ('qwen3-asr-0.6b'),
@@ -432,6 +434,7 @@ export function loadConfig(
     spoken,
     progress,
   };
+  if (/** @type {unknown} */ (config.asr) === false) config.asr = null;
   if (
     config.jev === false &&
     config.style &&

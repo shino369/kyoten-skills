@@ -43,6 +43,38 @@ export function looksCut(bytes, rate, input) {
   );
 }
 
+/** Tail check frame and threshold, as measured on Irodori-TTS v5 takes (study §2). */
+const TAIL_FRAME_SECONDS = 0.05;
+const TAIL_SOUNDING_DB = -35;
+
+/**
+ * Whether a take still sounds at its end (Irodori-TTS v5 sometimes stops
+ * mid-word, and ASR fills the gap in from context): its last whole 50 ms
+ * frame is within 35 dB of its loudest frame. A finished Irodori take ends
+ * near -70 dB; Drama takes often end while sounding, so this is Irodori only.
+ *
+ * @param {Buffer} pcm 16-bit mono PCM as made, before polishPcm
+ * @param {number} rate samples per second
+ */
+export function tailSounding(pcm, rate) {
+  const hop = Math.floor(rate * TAIL_FRAME_SECONDS);
+  const frames = Math.floor(Math.floor(pcm.length / 2) / hop);
+  if (frames < 2) return false;
+  let loudest = 0;
+  let last = 0;
+  for (let f = 0; f < frames; f++) {
+    let sum = 0;
+    for (let i = f * hop; i < (f + 1) * hop; i++) {
+      const v = pcm.readInt16LE(2 * i);
+      sum += v * v;
+    }
+    const rms = Math.sqrt(sum / hop);
+    if (rms > loudest) loudest = rms;
+    last = rms;
+  }
+  return loudest > 0 && last >= loudest * 10 ** (TAIL_SOUNDING_DB / 20);
+}
+
 /**
  * How much speech a request holds: kana and digits count 1, kanji 1.3 (closer
  * to Japanese mora count), Latin letters 1/2 (`Haiku` is three morae, not five);
@@ -284,6 +316,7 @@ function scoreTake(input, take, cut, heard, heardOk) {
  *   gapMs: number,
  *   fadeMs?: number,
  *   verifyTakes: boolean,
+ *   tailCheck?: boolean,
  *   asrMinCoverage?: number,
  *   transcribe?: (pcm: Buffer, rate: number) => Promise<string | null>,
  *   isAlive?: () => boolean,
@@ -324,13 +357,16 @@ async function speakOne(input, deps, log) {
       break;
     }
 
-    const cut = looksCut(take.pcm.length, take.rate, input);
+    const short = looksCut(take.pcm.length, take.rate, input);
+    const cutEnding =
+      !short && deps.tailCheck === true && tailSounding(take.pcm, take.rate);
+    const cut = short || cutEnding;
     /** @type {string | null} */
     let heard = null;
     let heardOk = true;
     if (cut) {
       log(
-        `cut take (${(take.pcm.length / 2 / take.rate).toFixed(2)} s), attempt ${attempt + 1}: ${input}`
+        `${cutEnding ? 'cut ending' : 'cut take'} (${(take.pcm.length / 2 / take.rate).toFixed(2)} s), attempt ${attempt + 1}: ${input}`
       );
       heardOk = false;
     } else if (deps.transcribe) {
@@ -807,6 +843,7 @@ async function main() {
     gapMs: config.gapMs,
     fadeMs: config.fadeMs,
     verifyTakes: config.verifyTakes,
+    tailCheck: config.engine === 'irodori',
     asrMinCoverage: config.asrMinCoverage,
     isAlive,
     log: logLine,
