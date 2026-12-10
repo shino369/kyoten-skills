@@ -141,23 +141,50 @@ describe('parseAgentAnswer', () => {
 });
 
 describe('parseAgyStreamJson', () => {
-  test('extracts the final result response and flags non-SUCCESS status', () => {
+  test('extracts the final result response, conversation ID, and flags non-SUCCESS status', () => {
     const ok = [
+      JSON.stringify({
+        event: 'init',
+        conversation_id: 'c3b66b04-872b-4fbe-a3a4-058a026ef20a',
+      }),
       JSON.stringify({ event: 'step_update', step_index: 0 }),
       JSON.stringify({
         event: 'result',
-        result: { status: 'SUCCESS', response: '1 [優しく]' },
+        result: {
+          conversation_id: 'c3b66b04-872b-4fbe-a3a4-058a026ef20a',
+          status: 'SUCCESS',
+          response: '1 [優しく]',
+        },
       }),
     ].join('\n');
     expect(parseAgyStreamJson(ok)).toEqual({
       stdout: '1 [優しく]',
       failed: false,
+      conversationId: 'c3b66b04-872b-4fbe-a3a4-058a026ef20a',
     });
     const bad = JSON.stringify({
       event: 'result',
       result: { status: 'ERROR', response: '' },
     });
-    expect(parseAgyStreamJson(bad)).toEqual({ stdout: '', failed: true });
+    expect(parseAgyStreamJson(bad)).toEqual({
+      stdout: '',
+      failed: true,
+      conversationId: null,
+    });
+    const timedOut = JSON.stringify({
+      event: 'init',
+      conversation_id: '11111111-2222-3333-4444-555555555555',
+    });
+    expect(parseAgyStreamJson(timedOut)).toEqual({
+      stdout: timedOut,
+      failed: false,
+      conversationId: '11111111-2222-3333-4444-555555555555',
+    });
+    const flagLike = JSON.stringify({
+      event: 'init',
+      conversation_id: '--older-than',
+    });
+    expect(parseAgyStreamJson(flagLike).conversationId).toBeNull();
   });
 });
 
@@ -401,6 +428,50 @@ describe('pickTags', () => {
     expect(JSON.parse(options.input).event).toBe('user');
     expect(options.env.KYOTEN_VOICE_TAGGER).toBe('1');
     expect(options.env.KYOTEN_MEMORY_EXTRACT).toBe('1');
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  test('cleans up the one-shot agy conversation ID after runAgy finishes', async () => {
+    const convId = 'c3b66b04-872b-4fbe-a3a4-058a026ef20a';
+    const run = vi
+      .fn()
+      .mockResolvedValueOnce({
+        code: 0,
+        stdout: [
+          JSON.stringify({ event: 'init', conversation_id: convId }),
+          JSON.stringify({
+            event: 'result',
+            result: {
+              conversation_id: convId,
+              status: 'SUCCESS',
+              response: '1 [優しく]\n2 [心配そうに]\n3 [甘えるように]',
+            },
+          }),
+        ].join('\n'),
+      })
+      .mockResolvedValueOnce({ code: 0, stdout: '' });
+    const agyCfg = {
+      ...config,
+      style: { ...style, tagger: 'agy' },
+      tagger: {
+        ...config.tagger,
+        agy: { bin: 'agy', model: 'gemini-4-hydrogen-low' },
+      },
+    };
+    const out = await pickTags(requests, agyCfg, {
+      harness: 'claude',
+      env: {},
+      run,
+    });
+    expect(out.tags).toEqual(['[優しく]', '[心配そうに]', '[甘えるように]']);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1][0]).toBe('agy');
+    expect(run.mock.calls[1][1]).toEqual([
+      'conversations',
+      'clean',
+      '--yes',
+      convId,
+    ]);
   });
 
   test('returns no tags when style is null', async () => {

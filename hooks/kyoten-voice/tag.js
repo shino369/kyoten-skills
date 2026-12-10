@@ -195,14 +195,19 @@ export function parseAgentAnswer(stdout, count, tags) {
   return out;
 }
 
+const SAFE_CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
 /**
- * Extract the final response text from Antigravity's `--output-format stream-json` NDJSON.
+ * Extract the final response text and conversation ID from Antigravity's
+ * `--output-format stream-json` NDJSON.
  *
  * @param {string} raw
- * @returns {{ stdout: string, failed: boolean }}
+ * @returns {{ stdout: string, failed: boolean, conversationId: string | null }}
  */
 export function parseAgyStreamJson(raw) {
   let result;
+  /** @type {string | null} */
+  let conversationId = null;
   for (const entry of raw.split(/\r?\n/)) {
     const line = entry.trim();
     if (!line) continue;
@@ -212,6 +217,13 @@ export function parseAgyStreamJson(raw) {
     } catch {
       continue;
     }
+    const id =
+      parsed?.conversation_id ??
+      parsed?.result?.conversation_id ??
+      parsed?.step_update?.conversation_id;
+    if (typeof id === 'string' && SAFE_CONVERSATION_ID.test(id)) {
+      conversationId = id;
+    }
     if (
       parsed?.event === 'result' &&
       parsed.result &&
@@ -220,13 +232,14 @@ export function parseAgyStreamJson(raw) {
       result = parsed.result;
     }
   }
-  if (!result) return { stdout: raw, failed: false };
+  if (!result) return { stdout: raw, failed: false, conversationId };
   const response = typeof result.response === 'string' ? result.response : '';
   const denied =
     Array.isArray(result.denied_actions) && result.denied_actions.length > 0;
   return {
     stdout: response,
     failed: result.status !== 'SUCCESS' || (!response && denied),
+    conversationId,
   };
 }
 
@@ -301,6 +314,31 @@ export const runProcess = (cmd, args, { input, env, cwd, timeoutMs }) =>
   });
 
 /**
+ * Remove a one-shot headless `agy` conversation so background voice calls do
+ * not accumulate in `/resume` (`agy` has no `--ephemeral` flag). Best-effort.
+ *
+ * @param {string} bin
+ * @param {string} conversationId
+ * @param {{ env: NodeJS.ProcessEnv, cwd?: string, run?: Run }} options
+ */
+async function cleanAgyConversation(bin, conversationId, options) {
+  try {
+    await (options.run ?? runProcess)(
+      bin,
+      ['conversations', 'clean', '--yes', conversationId],
+      {
+        input: '',
+        env: options.env,
+        cwd: options.cwd ?? os.tmpdir(),
+        timeoutMs: 5000,
+      }
+    );
+  } catch {
+    // best-effort cleanup
+  }
+}
+
+/**
  * Run a one-shot prompt through Antigravity CLI (`agy`) in tool-free stream-json mode.
  *
  * @param {string} prompt
@@ -313,6 +351,11 @@ export async function runAgy(prompt, agyConfig, options) {
   const model = agyConfig?.model ?? 'gemini-4-hydrogen-low';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kyoten-voice-agy-'));
   const settingsFile = path.join(dir, 'settings.json');
+  const childEnv = {
+    ...options.env,
+    KYOTEN_VOICE_TAGGER: '1',
+    KYOTEN_MEMORY_EXTRACT: '1',
+  };
   try {
     fs.writeFileSync(settingsFile, AGY_ISOLATION_SETTINGS, { mode: 0o600 });
     const args = [
@@ -329,15 +372,18 @@ export async function runAgy(prompt, agyConfig, options) {
     const input = `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`;
     const result = await (options.run ?? runProcess)(bin, args, {
       input,
-      env: {
-        ...options.env,
-        KYOTEN_VOICE_TAGGER: '1',
-        KYOTEN_MEMORY_EXTRACT: '1',
-      },
+      env: childEnv,
       cwd: options.cwd ?? os.tmpdir(),
       timeoutMs: options.timeoutMs,
     });
     const parsed = parseAgyStreamJson(result.stdout);
+    if (parsed.conversationId) {
+      await cleanAgyConversation(bin, parsed.conversationId, {
+        env: childEnv,
+        cwd: options.cwd,
+        run: options.run,
+      });
+    }
     const code = parsed.failed && result.code === 0 ? 1 : result.code;
     return { code, stdout: parsed.stdout };
   } finally {
