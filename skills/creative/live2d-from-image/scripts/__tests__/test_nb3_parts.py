@@ -1082,6 +1082,26 @@ def test_import_should_split_bilateral_parts_at_the_face_midline(tmp_path):
     assert report["midline_x"] == pytest.approx(59.5)
 
 
+ALPHA_TRACE = 5
+
+
+def test_import_should_drop_trace_alpha_before_cropping_and_finding_the_midline(tmp_path):
+    pm, inputs = _split_scene(tmp_path, [(40, 40, 50, 50), (70, 40, 80, 50)])
+    for raw in inputs:  # NB3 leaves alpha 1-15 specks across the canvas
+        raw.image[150:152, 110:112] = (9, 9, 9, ALPHA_TRACE)
+        raw.image[2, 2] = (9, 9, 9, ALPHA_TRACE)
+    out = tmp_path / "out"
+
+    report = nb.import_parts(pm, inputs, out)
+
+    assert report["midline_x"] == pytest.approx(59.5) and report["warnings"] == []
+    layers = {lay["id"]: lay for lay in json.loads((out / "layout.json").read_text(encoding="utf-8"))["layers"]}
+    assert layers["face"]["rect"] == {"left": 22.0, "top": 12.0, "width": 76.0, "height": 76.0}
+    assert layers["eye_white_r"]["rect"]["width"] == 26.0
+    face_png = np.asarray(Image.open(out / layers["face"]["image"]["path"]))
+    assert not ((face_png[..., 3] > 0) & (face_png[..., 3] < nb.ALPHA_EMPTY)).any()
+
+
 def test_import_should_warn_when_a_piece_crosses_the_midline(tmp_path):
     pm, inputs = _split_scene(tmp_path, [(50, 40, 70, 50)], midline=60, with_face=False)
 

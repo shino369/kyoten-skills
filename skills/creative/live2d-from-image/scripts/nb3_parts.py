@@ -679,12 +679,15 @@ def read_inputs(paths: list[Path]) -> list[RawInput]:
 def place_parts(
     pm: dict[str, Any], mapping: dict[str, RawInput], regs: dict[str, Registration]
 ) -> list[Placed]:
-    """Warp every part onto the canvas with its registration, cropped to its alpha box."""
+    """Warp every part onto the canvas with its registration, drop trace alpha, crop to its alpha box."""
     canvas = tuple(pm["canvas_size"])
     placed: list[Placed] = []
     for part in pm["parts"]:
         raw, reg = mapping[part["id"]], regs[part["id"]]
         full = raw.image if reg.method == "none" else warp_rgba(raw.image, reg.matrix, canvas)
+        # NB3 leaves alpha 1-15 specks across the canvas (the API docs say to treat them as empty);
+        # kept, they stretch the crop to the whole canvas and shift the face midline.
+        full = np.where((full[..., 3] < ALPHA_EMPTY)[..., None], 0, full).astype(np.uint8)
         box = _crop_box(full[..., 3], canvas)
         if box is None:
             raise ValueError(f"part {part['id']!r} is empty after registration: check its input and register")
