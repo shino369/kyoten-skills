@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { IRODORI_DEFAULTS, loadConfig } from './config.js';
+import { IRODORI_DEFAULTS, irodoriVersion, loadConfig } from './config.js';
 import { claimGeneration, isCurrentGeneration, stopRecorded } from './proc.js';
 import { needsSpoken, spokenParts } from './spoken.js';
 import { pickTags, rulesTag } from './tag.js';
@@ -41,6 +41,40 @@ export function looksCut(bytes, rate, input) {
     seconds < MIN_SECONDS ||
     spokenWeight(input) / seconds > MAX_CHARS_PER_SECOND
   );
+}
+
+/** Tail check frame and threshold: flagged 18 of 120 Irodori v5 takes and 0 of 80 v4.1 takes (study §2). */
+const TAIL_FRAME_SECONDS = 0.05;
+const TAIL_SOUNDING_DB = -35;
+
+/**
+ * Whether a take still sounds at its end (Irodori-TTS v5 sometimes stops
+ * mid-word, and ASR fills the gap in from context): its last whole 50 ms
+ * frame is within 35 dB of its loudest frame. A finished Irodori take drops
+ * to its silence floor (near -50 dB on v5); Drama takes often end while
+ * sounding, so this is Irodori only.
+ *
+ * @param {Buffer} pcm 16-bit mono PCM as made, before polishPcm
+ * @param {number} rate samples per second
+ */
+export function tailSounding(pcm, rate) {
+  const hop = Math.floor(rate * TAIL_FRAME_SECONDS);
+  if (!(hop >= 1)) return false;
+  const frames = Math.floor(Math.floor(pcm.length / 2) / hop);
+  if (frames < 2) return false;
+  let loudest = 0;
+  let last = 0;
+  for (let f = 0; f < frames; f++) {
+    let sum = 0;
+    for (let i = f * hop; i < (f + 1) * hop; i++) {
+      const v = pcm.readInt16LE(2 * i);
+      sum += v * v;
+    }
+    const rms = Math.sqrt(sum / hop);
+    if (rms > loudest) loudest = rms;
+    last = rms;
+  }
+  return loudest > 0 && last >= loudest * 10 ** (TAIL_SOUNDING_DB / 20);
 }
 
 /**
@@ -79,9 +113,16 @@ const ended = (text) => (SENTENCE_END.test(text) ? text : `${text}。`);
  * @param {number} minChars a request shorter than this is joined
  * @param {number} maxChars a joined request stays within this
  * @param {number} [firstMaxChars]
+ * @param {ReadonlySet<string>} [noPackTags] tags that must not be packed across sentences
  * @returns {import('./spoken.js').Part}
  */
-export function packPart(part, minChars, maxChars, firstMaxChars = 0) {
+export function packPart(
+  part,
+  minChars,
+  maxChars,
+  firstMaxChars = 0,
+  noPackTags = /** @type {ReadonlySet<string>} */ (new Set())
+) {
   /** @type {import('./spoken.js').Part} */
   const out = { requests: [], tags: [] };
   part.requests.forEach((raw, i) => {
@@ -95,6 +136,8 @@ export function packPart(part, minChars, maxChars, firstMaxChars = 0) {
     if (
       minChars > 0 &&
       last >= 0 &&
+      !(tag && noPackTags.has(tag)) &&
+      !(out.tags[last] && noPackTags.has(out.tags[last])) &&
       (tag === null || tag === out.tags[last]) &&
       (out.requests[last].length < minChars || text.length < minChars) &&
       out.requests[last].length + text.length <= limit
@@ -284,6 +327,7 @@ function scoreTake(input, take, cut, heard, heardOk) {
  *   gapMs: number,
  *   fadeMs?: number,
  *   verifyTakes: boolean,
+ *   tailCheck?: boolean,
  *   asrMinCoverage?: number,
  *   transcribe?: (pcm: Buffer, rate: number) => Promise<string | null>,
  *   isAlive?: () => boolean,
@@ -324,13 +368,16 @@ async function speakOne(input, deps, log) {
       break;
     }
 
-    const cut = looksCut(take.pcm.length, take.rate, input);
+    const short = looksCut(take.pcm.length, take.rate, input);
+    const cutEnding =
+      !short && deps.tailCheck === true && tailSounding(take.pcm, take.rate);
+    const cut = short || cutEnding;
     /** @type {string | null} */
     let heard = null;
     let heardOk = true;
     if (cut) {
       log(
-        `cut take (${(take.pcm.length / 2 / take.rate).toFixed(2)} s), attempt ${attempt + 1}: ${input}`
+        `${cutEnding ? 'cut ending' : 'cut take'} (${(take.pcm.length / 2 / take.rate).toFixed(2)} s), attempt ${attempt + 1}: ${input}`
       );
       heardOk = false;
     } else if (deps.transcribe) {
@@ -389,6 +436,7 @@ async function speakOne(input, deps, log) {
  *   packChars?: number,
  *   chunkChars?: number,
  *   firstChunkChars?: number,
+ *   noPackTags?: ReadonlySet<string>,
  * }} deps
  */
 export async function speakAll(requests, deps) {
@@ -426,7 +474,8 @@ export async function speakAll(requests, deps) {
             { requests: slice, tags: sliceTags },
             packChars,
             chunkChars,
-            isFirst ? firstChunkChars : 0
+            isFirst ? firstChunkChars : 0,
+            deps.noPackTags
           )
         : { requests: slice, tags: sliceTags };
     for (let j = 0; j < packed.requests.length; j++) {
@@ -564,19 +613,70 @@ export function shouldUseSpoken(job, requests, config) {
   return !job.progress && needsSpoken(requests, config);
 }
 
+const V5_SCOPE_TAG = /^<([A-Za-z][\w-]*)>$/;
+
 /**
- * Convert Drama `[tag]` markers into Irodori-TTS inline emoji so Irodori never
- * reads bracketed tag names aloud. Unmapped tags are stripped.
+ * Plugin tags mapped to a v5 `<name>` scope (such as `<whisper>`), which closes
+ * at the first sentence stop. Returning these lets `packPart` keep each scoped
+ * sentence in its own request so later sentences never lose their scope.
+ *
+ * @param {{ engine?: string, model?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
+ * @returns {Set<string>}
+ */
+export function scopedTags(config) {
+  if (
+    config?.engine !== 'irodori' ||
+    irodoriVersion(config.model ?? '') !== 5
+  ) {
+    return new Set();
+  }
+  const tagMap = config.irodori?.tagMap ?? IRODORI_DEFAULTS.tagMap;
+  return new Set(
+    Object.entries(tagMap)
+      .filter(([, value]) => V5_SCOPE_TAG.test(value))
+      .map(([tag]) => tag)
+  );
+}
+
+/**
+ * Convert the plugin's `[tag]` markers for Irodori-TTS so it never reads a tag
+ * name aloud. v4: inline emoji (`tagEmoji`). v5: English tags (`tagMap`); a
+ * `<name>` value wraps the rest of its sentence (up to `。！？!?`, the next tag,
+ * or the end) in `<name>` … `</name>`, so a whisper never spans the whole
+ * request and v5 still starts early. Unmapped tags are stripped.
  *
  * @param {string} input
- * @param {Record<string, string>} [tagEmoji]
+ * @param {Pick<typeof IRODORI_DEFAULTS, 'tagEmoji'> & Partial<typeof IRODORI_DEFAULTS>} [irodori]
+ * @param {4 | 5} [version]
  * @returns {string}
  */
 export function formatIrodoriInput(
   input,
-  tagEmoji = IRODORI_DEFAULTS.tagEmoji
+  irodori = IRODORI_DEFAULTS,
+  version = 4
 ) {
-  return input.replace(/\[[^\]\n]*\]/g, (tag) => tagEmoji[tag] ?? '');
+  if (version !== 5) {
+    return input.replace(/\[[^\]\n]*\]/g, (tag) => irodori.tagEmoji[tag] ?? '');
+  }
+  const tagMap = irodori.tagMap ?? IRODORI_DEFAULTS.tagMap;
+  let out = '';
+  let close = '';
+  let last = 0;
+  for (const m of input.matchAll(/\[[^\]\n]*\]|[。！？!?]+/g)) {
+    out += input.slice(last, m.index);
+    last = m.index + m[0].length;
+    if (m[0].startsWith('[')) {
+      out += close;
+      const mapped = tagMap[m[0]] ?? '';
+      const scope = V5_SCOPE_TAG.exec(mapped);
+      close = scope ? `</${scope[1]}>` : '';
+      out += mapped;
+    } else {
+      out += m[0] + close;
+      close = '';
+    }
+  }
+  return out + input.slice(last) + close;
 }
 
 /**
@@ -584,7 +684,7 @@ export function formatIrodoriInput(
  *
  * @param {string} voice
  * @param {string} input
- * @param {{ engine?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
+ * @param {{ engine?: string, model?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
  * @param {number} [seed]
  * @returns {Record<string, unknown>}
  */
@@ -593,7 +693,9 @@ export function speechRequestBody(voice, input, config, seed) {
   const irodori = config?.irodori ?? IRODORI_DEFAULTS;
   /** @type {Record<string, unknown>} */
   const body = {
-    input: isIrodori ? formatIrodoriInput(input, irodori.tagEmoji) : input,
+    input: isIrodori
+      ? formatIrodoriInput(input, irodori, irodoriVersion(config?.model ?? ''))
+      : input,
     voice,
     response_format: 'pcm',
     ...(seed === undefined ? {} : { seed }),
@@ -628,7 +730,7 @@ export function speechRequestBody(voice, input, config, seed) {
  * @param {number} [seed]
  * @param {number} [timeoutMs]
  * @param {typeof fetch} [fetchImpl]
- * @param {{ engine?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
+ * @param {{ engine?: string, model?: string, irodori?: typeof IRODORI_DEFAULTS }} [config]
  */
 export async function synthesize(
   port,
@@ -779,10 +881,12 @@ async function main() {
     gapMs: config.gapMs,
     fadeMs: config.fadeMs,
     verifyTakes: config.verifyTakes,
+    tailCheck: config.engine === 'irodori',
     asrMinCoverage: config.asrMinCoverage,
     isAlive,
     log: logLine,
   };
+  const noPackTags = scopedTags(config);
   try {
     if (shouldUseSpoken(job, requests, config)) {
       const spokenConfig = job.progress
@@ -808,7 +912,8 @@ async function main() {
             p,
             config.packChars,
             config.chunkChars,
-            idx === 0 ? config.firstChunkChars : 0
+            idx === 0 ? config.firstChunkChars : 0,
+            noPackTags
           )
         )
       );
@@ -828,6 +933,7 @@ async function main() {
         packChars: config.packChars,
         chunkChars: config.chunkChars,
         firstChunkChars: config.firstChunkChars,
+        noPackTags,
       });
     }
   } catch (error) {

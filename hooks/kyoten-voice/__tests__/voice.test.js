@@ -1,9 +1,12 @@
 import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
-import { DEFAULTS } from '../config.js';
+import { DEFAULTS, loadConfig } from '../config.js';
 import {
+  applyAsrConfig,
   applyModelConfig,
   applyVoiceConfig,
+  applyVoicePreset,
+  asrLines,
   candidateRequests,
   engineArgs,
   importArgs,
@@ -16,6 +19,7 @@ import {
   startEngine,
   startLocalTagger,
   statusLines,
+  voicePresetLines,
   stopEngine,
   stopSpeechEngine,
   wavFile,
@@ -410,6 +414,23 @@ describe('candidateRequests', () => {
     });
     expect(candidateRequests(irodoriConfig)[0]).not.toHaveProperty('steps');
   });
+
+  test('should send the caption as voice_caption on Irodori-TTS v5', () => {
+    const out = candidateRequests({
+      ...irodoriConfig,
+      model: 'irodori-tts-v5',
+      irodori: { ...DEFAULTS.irodori, steps: 40 },
+    });
+    expect(out[0]).toEqual({
+      input: irodoriConfig.make.line,
+      voice_caption: irodoriConfig.make.caption,
+      voice: 'none',
+      seed: 1,
+      response_format: 'pcm',
+      steps: 40,
+    });
+    expect(out[0]).not.toHaveProperty('instructions');
+  });
 });
 
 describe('pickArgs', () => {
@@ -636,7 +657,224 @@ describe('parseModelOptions', () => {
   });
 });
 
+describe('applyVoicePreset', () => {
+  /** @param {object | null} current */
+  const files = (current) => {
+    const fake = {
+      written: '',
+      readFileSync: vi.fn(() => {
+        if (current === null) {
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        }
+        return JSON.stringify(current);
+      }),
+      writeFileSync: vi.fn((_p, data) => {
+        fake.written = String(data);
+      }),
+    };
+    return fake;
+  };
+
+  test('should write the voice, drop a built-in voiceFile, and keep other settings', () => {
+    const fake = files({
+      jev: false,
+      model: 'irodori-tts-v5',
+      voiceFile: 'voices/echan-irodori.voice.gguf',
+    });
+    expect(applyVoicePreset('/plug', 'echan-calm', { fs: fake })).toEqual({
+      voice: 'echan-calm',
+      customVoiceFile: null,
+    });
+    expect(fake.writeFileSync.mock.calls[0][0]).toBe(
+      path.join('/plug', 'config.json')
+    );
+    expect(JSON.parse(fake.written)).toEqual({
+      jev: false,
+      model: 'irodori-tts-v5',
+      voice: 'echan-calm',
+    });
+  });
+
+  test('should drop a built-in echan-calm file when going back to echan', () => {
+    const fake = files({
+      voice: 'echan-calm',
+      voiceFile: 'voices\\echan-calm.voice.gguf',
+    });
+    applyVoicePreset('/plug', ' ECHAN ', { fs: fake });
+    expect(JSON.parse(fake.written)).toEqual({ voice: 'echan' });
+  });
+
+  test('should keep a custom voiceFile and report it, since it still wins', () => {
+    const fake = files({ voiceFile: 'voices/mine.voice.gguf' });
+    expect(applyVoicePreset('/plug', 'echan-calm', { fs: fake })).toEqual({
+      voice: 'echan-calm',
+      customVoiceFile: 'voices/mine.voice.gguf',
+    });
+    expect(JSON.parse(fake.written)).toEqual({
+      voice: 'echan-calm',
+      voiceFile: 'voices/mine.voice.gguf',
+    });
+  });
+
+  test('should create config.json when there is none', () => {
+    const fake = files(null);
+    applyVoicePreset('/plug', 'echan-calm', { fs: fake });
+    expect(JSON.parse(fake.written)).toEqual({ voice: 'echan-calm' });
+  });
+
+  test('should refuse a name that is not a preset and write nothing', () => {
+    const fake = files({});
+    expect(() => applyVoicePreset('/plug', 'mine', { fs: fake })).toThrow(
+      /unknown voice "mine".*echan, echan-calm.*voice\.js import/
+    );
+    expect(() => applyVoicePreset('/plug', 'toString', { fs: fake })).toThrow(
+      /unknown voice/
+    );
+    expect(fake.writeFileSync).not.toHaveBeenCalled();
+  });
+
+  test('should rethrow a config.json it cannot read', () => {
+    const fake = files({});
+    fake.readFileSync.mockImplementation(() => {
+      throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    });
+    expect(() => applyVoicePreset('/plug', 'echan', { fs: fake })).toThrow(
+      'denied'
+    );
+  });
+});
+
+describe('applyAsrConfig', () => {
+  /** @param {object} current */
+  const files = (current) => {
+    const fake = {
+      written: '',
+      readFileSync: vi.fn(() => JSON.stringify(current)),
+      writeFileSync: vi.fn((_p, data) => {
+        fake.written = String(data);
+      }),
+    };
+    return fake;
+  };
+
+  test.each([
+    ['qwen', 'qwen3-asr-0.6b'],
+    ['cohere', 'cohere-transcribe-2.0'],
+    [' Cohere-Transcribe-2.0 ', 'cohere-transcribe-2.0'],
+    ['qwen3-asr-0.6b', 'qwen3-asr-0.6b'],
+    ['off', false],
+  ])('should write %s as asr %s and keep other settings', (choice, asr) => {
+    const fake = files({ jev: false, asr: null });
+    expect(applyAsrConfig('/plug', choice, { fs: fake })).toEqual({ asr });
+    expect(JSON.parse(fake.written)).toEqual({ jev: false, asr });
+  });
+
+  test('should refuse other names so a typo never stops the engine from loading', () => {
+    const fake = files({});
+    expect(() => applyAsrConfig('/plug', 'cohre', { fs: fake })).toThrow(
+      /unknown checker "cohre".*qwen, cohere, off.*config\.json/
+    );
+    expect(fake.writeFileSync).not.toHaveBeenCalled();
+  });
+});
+
+describe('asrLines', () => {
+  test('should show the active checker and the choices', () => {
+    const lines = asrLines({ ...config, asr: 'cohere-transcribe-2.0' });
+    expect(lines[0]).toBe('checker: cohere-transcribe-2.0');
+    expect(lines.slice(1).join('\n')).toMatch(/qwen.*\n.*cohere.*\n.*off/);
+  });
+
+  test('should say when the checker is off', () => {
+    expect(asrLines({ ...config, asr: null })[0]).toBe(
+      'checker: off (takes play without the ASR check)'
+    );
+  });
+});
+
+describe('voicePresetLines', () => {
+  test('should list the presets, mark the active one, and show the file in use', () => {
+    const lines = voicePresetLines({
+      ...config,
+      voice: 'echan-calm',
+      voiceFile: '/plug/voices/echan-calm.voice.gguf',
+    });
+    expect(lines[0]).toBe(
+      'active: echan-calm (drama, /plug/voices/echan-calm.voice.gguf)'
+    );
+    expect(lines.slice(2)).toEqual([
+      expect.stringMatching(/^ {2}echan +E-chan/),
+      expect.stringMatching(/^\* echan-calm +E-chan/),
+    ]);
+  });
+
+  test('should mark nothing for a voice of your own', () => {
+    const lines = voicePresetLines({ ...config, voice: 'mine' });
+    expect(lines.some((l) => l.startsWith('* '))).toBe(false);
+  });
+});
+
 describe('applyModelConfig', () => {
+  test('should drop a built-in echan-calm voiceFile when switching engines', () => {
+    let written = '';
+    const files = {
+      readFileSync: vi.fn(() =>
+        JSON.stringify({
+          voice: 'echan-calm',
+          voiceFile: 'voices/echan-calm.voice.gguf',
+        })
+      ),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const res = applyModelConfig(
+      '/plug',
+      { model: 'irodori-tts-v5' },
+      { fs: files }
+    );
+    expect(res.customVoiceFile).toBeNull();
+    expect(JSON.parse(written)).toEqual({
+      voice: 'echan-calm',
+      model: 'irodori-tts-v5',
+      irodori: { steps: 40 },
+    });
+  });
+
+  test('should persist steps: null for irodori-tts-v5 on --steps default so loadConfig does not reapply 40', () => {
+    let written = JSON.stringify({
+      model: 'irodori-tts-v5',
+      irodori: { steps: 16 },
+    });
+    const files = {
+      readFileSync: vi.fn(() => written),
+      writeFileSync: vi.fn((_p, data) => {
+        written = String(data);
+      }),
+    };
+    const cleared = applyModelConfig('/plug', { steps: null }, { fs: files });
+    expect(cleared.steps).toBeNull();
+    expect(JSON.parse(written)).toEqual({
+      model: 'irodori-tts-v5',
+      irodori: { steps: null },
+    });
+    expect(
+      loadConfig('/plug', () => written, '/home/me').irodori.steps
+    ).toBeNull();
+
+    const withDevice = applyModelConfig(
+      '/plug',
+      { device: 'gpu' },
+      { fs: files }
+    );
+    expect(withDevice.steps).toBeNull();
+    expect(JSON.parse(written)).toEqual({
+      model: 'irodori-tts-v5',
+      irodori: { steps: null },
+      device: 'gpu',
+    });
+  });
+
   test('should switch to irodori-tts-40, preserve unrelated config, and clear built-in voiceFile', () => {
     let written = '';
     const files = {

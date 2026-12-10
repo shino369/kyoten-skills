@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]
+ * voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | voice [name] | asr [qwen|cohere|off] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]
  *
  * The engine (speech serve) runs only when the user turns it on;
  * the Stop hook never starts it. With style.tagger "local", `on` also starts
@@ -14,9 +14,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULTS,
-  IRODORI_DEFAULT_VOICE_FILE,
   MODEL_PRESETS,
+  VOICE_PRESETS,
   detectEngine,
+  irodoriVersion,
   loadConfig,
   resolveModelPreset,
 } from './config.js';
@@ -259,7 +260,8 @@ export function wavFile(pcm, rate) {
 
 /**
  * The engine requests for the candidate takes: the caption designs the voice
- * (voice "none"), seeds 1 to CANDIDATES.
+ * (voice "none"), seeds 1 to CANDIDATES. Irodori-TTS v5 reads `instructions`
+ * as the way of speaking, so there the caption goes in `voice_caption`.
  *
  * @param {VoiceConfig} config
  */
@@ -271,9 +273,11 @@ export function candidateRequests(config) {
       config.irodori.steps > 0
         ? { steps: config.irodori.steps }
         : {};
+    const caption =
+      irodoriVersion(config.model) === 5 ? 'voice_caption' : 'instructions';
     return Array.from({ length: CANDIDATES }, (_, i) => ({
       input: config.make.line,
-      instructions: config.make.caption,
+      [caption]: config.make.caption,
       voice: 'none',
       seed: i + 1,
       response_format: 'pcm',
@@ -558,10 +562,138 @@ function parseStepsValue(raw) {
   return n;
 }
 
-const DEFAULT_VOICE_FILES = new Set([
-  DEFAULTS.voiceFile,
-  IRODORI_DEFAULT_VOICE_FILE,
-]);
+/** Every built-in voice file: config.json drops these when the engine or voice changes. */
+const DEFAULT_VOICE_FILES = new Set(
+  Object.values(VOICE_PRESETS).flatMap((p) => [p.drama, p.irodori])
+);
+
+/**
+ * Read `<dir>/config.json` as an object (`{}` when it does not exist).
+ *
+ * @param {string} configPath
+ * @param {Pick<typeof fs, 'readFileSync'>} files
+ * @returns {Record<string, any>}
+ */
+function readUserConfig(configPath, files) {
+  try {
+    return JSON.parse(String(files.readFileSync(configPath, 'utf8')));
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') {
+      throw error;
+    }
+    return {};
+  }
+}
+
+/**
+ * Write a voice preset name to `<dir>/config.json` (`voice.js voice <name>`),
+ * dropping a built-in `voiceFile` so loadConfig picks the preset's file for
+ * the engine. A custom `voiceFile` is kept (it still wins) and reported.
+ *
+ * @param {string} dir
+ * @param {string} name
+ * @param {{ fs?: Pick<typeof fs, 'readFileSync' | 'writeFileSync'> }} [deps]
+ * @returns {{ voice: string, customVoiceFile: string | null }}
+ */
+export function applyVoicePreset(dir, name, deps = {}) {
+  const files = deps.fs ?? fs;
+  const voice = name.trim().toLowerCase();
+  if (!Object.hasOwn(VOICE_PRESETS, voice)) {
+    throw new Error(
+      `unknown voice "${name}" (presets: ${Object.keys(VOICE_PRESETS).join(', ')}); for a voice of your own, run voice.js import or voice.js make`
+    );
+  }
+  const configPath = path.join(dir, 'config.json');
+  const next = { ...readUserConfig(configPath, files), voice };
+  const existing =
+    typeof next.voiceFile === 'string'
+      ? next.voiceFile.replaceAll('\\', '/')
+      : null;
+  let customVoiceFile = null;
+  if (existing && DEFAULT_VOICE_FILES.has(existing)) delete next.voiceFile;
+  else if (existing) customVoiceFile = existing;
+  files.writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`);
+  return { voice, customVoiceFile };
+}
+
+/** `voice.js asr` choices: the take checker's ASR model, or false (off). */
+const ASR_CHOICES = Object.freeze({
+  qwen: {
+    asr: 'qwen3-asr-0.6b',
+    summary: 'Qwen3-ASR 0.6B (default, ~1.1 GiB, flags more cut endings)',
+  },
+  cohere: {
+    asr: 'cohere-transcribe-2.0',
+    summary:
+      'Cohere Transcribe 2.0 (~2.5 GiB, fewer false alarms, fills in cut endings)',
+  },
+  off: {
+    asr: /** @type {false} */ (false),
+    summary: 'no ASR check: takes play as soon as they are made',
+  },
+});
+
+/**
+ * Write the take checker to `<dir>/config.json` (`voice.js asr <choice>`).
+ * Only the listed choices and their model names are accepted: a mistyped
+ * model would stop `speech serve` from loading. Other ASR models can still be
+ * set as `asr` in config.json.
+ *
+ * @param {string} dir
+ * @param {string} choice
+ * @param {{ fs?: Pick<typeof fs, 'readFileSync' | 'writeFileSync'> }} [deps]
+ * @returns {{ asr: string | false }}
+ */
+export function applyAsrConfig(dir, choice, deps = {}) {
+  const files = deps.fs ?? fs;
+  const key = choice.trim().toLowerCase();
+  const found = Object.values(ASR_CHOICES).find((c) => c.asr === key);
+  const asr = Object.hasOwn(ASR_CHOICES, key)
+    ? ASR_CHOICES[/** @type {keyof typeof ASR_CHOICES} */ (key)].asr
+    : found?.asr;
+  if (asr === undefined) {
+    throw new Error(
+      `unknown checker "${choice}" (choices: ${Object.keys(ASR_CHOICES).join(', ')}); set another ASR model as "asr" in config.json`
+    );
+  }
+  const configPath = path.join(dir, 'config.json');
+  const next = { ...readUserConfig(configPath, files), asr };
+  files.writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`);
+  return { asr };
+}
+
+/**
+ * Format the checker choices for `voice.js asr`.
+ *
+ * @param {VoiceConfig} config
+ * @returns {string[]}
+ */
+export function asrLines(config) {
+  return [
+    `checker: ${config.asr ?? 'off (takes play without the ASR check)'}`,
+    'choices (pass to `voice.js asr <choice>`):',
+    ...Object.entries(ASR_CHOICES).map(
+      ([key, info]) => `  ${key.padEnd(18)} ${info.summary}`
+    ),
+  ];
+}
+
+/**
+ * Format the voice preset list for `voice.js voice`.
+ *
+ * @param {VoiceConfig} config
+ * @returns {string[]}
+ */
+export function voicePresetLines(config) {
+  return [
+    `active: ${config.voice} (${config.engine}, ${config.voiceFile})`,
+    'presets (pass to `voice.js voice <name>`):',
+    ...Object.entries(VOICE_PRESETS).map(
+      ([key, info]) =>
+        `${key === config.voice ? '*' : ' '} ${key.padEnd(18)} ${info.summary}`
+    ),
+  ];
+}
 
 /**
  * Merge a model preset (and optional `--device` / `--steps`) into `<dir>/config.json`
@@ -583,16 +715,7 @@ const DEFAULT_VOICE_FILES = new Set([
 export function applyModelConfig(dir, update, deps = {}) {
   const files = deps.fs ?? fs;
   const configPath = path.join(dir, 'config.json');
-  /** @type {Record<string, any>} */
-  let current = {};
-  try {
-    current = JSON.parse(String(files.readFileSync(configPath, 'utf8')));
-  } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') {
-      throw error;
-    }
-  }
-
+  const current = readUserConfig(configPath, files);
   const next = { ...current };
   const resolved = resolveModelPreset(
     update.model ??
@@ -634,15 +757,34 @@ export function applyModelConfig(dir, update, deps = {}) {
       ? update.steps
       : update.model !== undefined
         ? resolved.steps
-        : (next.irodori?.steps ?? resolved.steps ?? null);
+        : next.irodori && Object.hasOwn(next.irodori, 'steps')
+          ? next.irodori.steps
+          : (resolved.steps ?? null);
 
   if (update.steps !== undefined || update.model !== undefined) {
     const nextIrodori =
       next.irodori && typeof next.irodori === 'object'
         ? { ...next.irodori }
         : {};
+    const savedModelPreset = Object.hasOwn(
+      MODEL_PRESETS,
+      resolved.model.toLowerCase()
+    )
+      ? MODEL_PRESETS[
+          /** @type {keyof typeof MODEL_PRESETS} */ (
+            resolved.model.toLowerCase()
+          )
+        ]
+      : null;
     if (effectiveEngine === 'irodori' && nextSteps !== null) {
       nextIrodori.steps = nextSteps;
+    } else if (
+      effectiveEngine === 'irodori' &&
+      nextSteps === null &&
+      savedModelPreset?.steps !== null &&
+      savedModelPreset?.steps !== undefined
+    ) {
+      nextIrodori.steps = null;
     } else {
       delete nextIrodori.steps;
     }
@@ -875,6 +1017,62 @@ async function main() {
     }
     return 0;
   }
+  if (command === 'voice') {
+    if (rest.length === 0) {
+      console.log(voicePresetLines(config).join('\n'));
+      return 0;
+    }
+    const prev = config;
+    const applied = applyVoicePreset(DIR, rest.join(' '));
+    config = loadConfig(DIR);
+    console.log(
+      `config.json updated: voice="${applied.voice}" (${config.voiceFile})`
+    );
+    if (applied.customVoiceFile) {
+      console.log(
+        `note: your voiceFile "${applied.customVoiceFile}" still wins: remove it from config.json to use the ${applied.voice} file`
+      );
+    }
+    if (!(await engineUp(config.port))) {
+      console.log('engine is down: run voice.js on to start it');
+    } else if (
+      prev.voice !== config.voice ||
+      prev.voiceFile !== config.voiceFile
+    ) {
+      console.log(
+        await reloadEngine(config, STATE_DIR, {
+          up: () => engineUp(config.port),
+          spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+          writePid,
+          exists: (f) => fs.existsSync(f),
+        })
+      );
+    }
+    return 0;
+  }
+  if (command === 'asr') {
+    if (rest.length === 0) {
+      console.log(asrLines(config).join('\n'));
+      return 0;
+    }
+    const prev = config;
+    const applied = applyAsrConfig(DIR, rest.join(' '));
+    config = loadConfig(DIR);
+    console.log(`config.json updated: asr=${JSON.stringify(applied.asr)}`);
+    if (!(await engineUp(config.port))) {
+      console.log('engine is down: run voice.js on to start it');
+    } else if (prev.asr !== config.asr) {
+      console.log(
+        await reloadEngine(config, STATE_DIR, {
+          up: () => engineUp(config.port),
+          spawn: (cmd, args, options) => spawnChild(cmd, args, options),
+          writePid,
+          exists: (f) => fs.existsSync(f),
+        })
+      );
+    }
+    return 0;
+  }
   if (command === 'on') {
     const opts = parseModelOptions(rest);
     let reloaded = false;
@@ -1098,7 +1296,7 @@ async function main() {
     return 0;
   }
   console.error(
-    'usage: voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]'
+    'usage: voice.js on [--model M] [--device D] [--steps N] | off | status | stop | model [M] [--device D] [--steps N] | voice [name] | asr [qwen|cohere|off] | test [--harness H] "<text>" | make [--pick N] | import <audio> [options]'
   );
   return 1;
 }

@@ -67,6 +67,24 @@ const SPEECH_DEFAULT = {
 /** Default voice file when running an Irodori-TTS model (distinct codec from Drama-3). */
 export const IRODORI_DEFAULT_VOICE_FILE = 'voices/echan-irodori.voice.gguf';
 
+/**
+ * Named voices: `voice` in config.json picks the file that matches the
+ * engine's codec (Drama-3, or Irodori-TTS v4.1/v5, which share one). An
+ * explicit `voiceFile` always wins.
+ */
+export const VOICE_PRESETS = Object.freeze({
+  echan: {
+    drama: 'voices/echan.voice.gguf',
+    irodori: IRODORI_DEFAULT_VOICE_FILE,
+    summary: 'E-chan, the default voice',
+  },
+  'echan-calm': {
+    drama: 'voices/echan-calm.voice.gguf',
+    irodori: 'voices/echan-calm-irodori.voice.gguf',
+    summary: 'E-chan, calmer and lower',
+  },
+});
+
 /** Named `--model` presets accepted on the CLI and in `config.json`. */
 export const MODEL_PRESETS = Object.freeze({
   'drama-3-ja': {
@@ -100,6 +118,20 @@ export const MODEL_PRESETS = Object.freeze({
     steps: /** @type {number | null} */ (40),
     summary:
       'Irodori-TTS v4.1 Small RF (40 steps, highest Small quality, ~2 GB VRAM)',
+  },
+  'irodori-tts-v5': {
+    model: 'irodori-tts-v5',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (40),
+    summary:
+      'Irodori-TTS v5 Small (40 steps, recommended v5 preset, ~1.8 GiB; speech.cpp 0.15.0+)',
+  },
+  'irodori-tts-v5-16': {
+    model: 'irodori-tts-v5',
+    engine: /** @type {'irodori'} */ ('irodori'),
+    steps: /** @type {number | null} */ (16),
+    summary:
+      'Irodori-TTS v5 Small (16 steps, faster first audio, ~1.8 GiB; speech.cpp 0.15.0+)',
   },
   'irodori-tts-large': {
     model: 'irodori-tts-large',
@@ -149,6 +181,20 @@ export const IRODORI_DEFAULTS = {
     '[心配そうに]': '🥺',
     '[得意げに]': '😎',
   }),
+  /**
+   * Irodori-TTS v5 reads Japanese tags aloud and ignores emoji, so on v5 each
+   * plugin tag maps to an English tag from its tags.csv (all tier 1). A `<name>`
+   * value wraps the rest of that sentence in `<name>` … `</name>`. Unmapped tags are stripped.
+   */
+  tagMap: /** @type {Record<string, string>} */ ({
+    '[甘えるように]': '[cutesy tone]',
+    '[優しく]': '[gentle]',
+    '[からかうように]': '[playfully teasing]',
+    '[呆れたように]': '[playfully exasperated]',
+    '[囁き]': '<whisper>',
+    '[心配そうに]': '[concerned]',
+    '[得意げに]': '[playfully smug]',
+  }),
 };
 
 export const DEFAULTS = {
@@ -188,7 +234,9 @@ export const DEFAULTS = {
   synthTimeoutMs: 45000,
   verifyTakes: true,
   /**
-   * ASR model the engine also loads to check each take for lost words (design §6); null: off.
+   * ASR model the engine also loads to check each take for lost words (design §6):
+   * `qwen3-asr-0.6b` or `cohere-transcribe-2.0` (any `speech models` name passes
+   * through); null or false: off, so takes play without waiting for the check.
    * A check that takes longer than asrTimeoutMs gives no answer, and the take plays.
    */
   asr: /** @type {string | null} */ ('qwen3-asr-0.6b'),
@@ -258,6 +306,18 @@ export const DEFAULTS = {
 export function detectEngine(model, explicit = 'auto') {
   if (explicit === 'irodori' || explicit === 'drama') return explicit;
   return /irodori/i.test(path.basename(model)) ? 'irodori' : 'drama';
+}
+
+/**
+ * The Irodori-TTS generation a model runs: `5` when its name or file name
+ * contains `v5` (`irodori-tts-v5`, `irodori-tts-v5:q4_k`, a local `…v5….gguf`),
+ * else `4` (v4 and v4.1). Tags and voice design differ between them.
+ *
+ * @param {string} model
+ * @returns {4 | 5}
+ */
+export function irodoriVersion(model) {
+  return /v5/i.test(path.basename(model)) ? 5 : 4;
 }
 
 /**
@@ -338,6 +398,10 @@ export function loadConfig(
       ...IRODORI_DEFAULTS.tagEmoji,
       ...(user.irodori?.tagEmoji ?? {}),
     },
+    tagMap: {
+      ...IRODORI_DEFAULTS.tagMap,
+      ...(user.irodori?.tagMap ?? {}),
+    },
   };
   const rawProgress = /** @type {unknown} */ (user.progress);
   const progress =
@@ -351,8 +415,12 @@ export function loadConfig(
           };
   const speech =
     platform === 'win32' ? SPEECH_DEFAULT.win32 : SPEECH_DEFAULT.posix;
-  const defaultVoiceFile =
-    engine === 'irodori' ? IRODORI_DEFAULT_VOICE_FILE : DEFAULTS.voiceFile;
+  const voice = user.voice ?? DEFAULTS.voice;
+  const voiceKey = typeof voice === 'string' ? voice.trim().toLowerCase() : '';
+  const voicePreset = Object.hasOwn(VOICE_PRESETS, voiceKey)
+    ? VOICE_PRESETS[/** @type {keyof typeof VOICE_PRESETS} */ (voiceKey)]
+    : VOICE_PRESETS.echan;
+  const defaultVoiceFile = voicePreset[engine];
   const config = {
     ...DEFAULTS,
     speech,
@@ -367,6 +435,7 @@ export function loadConfig(
     spoken,
     progress,
   };
+  if (/** @type {unknown} */ (config.asr) === false) config.asr = null;
   if (
     config.jev === false &&
     config.style &&

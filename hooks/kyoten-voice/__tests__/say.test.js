@@ -17,11 +17,13 @@ import {
   packPart,
   playerArgs,
   polishPcm,
+  scopedTags,
   shouldUseSpoken,
   speakAll,
   speakParts,
   speechRequestBody,
   synthesize,
+  tailSounding,
 } from '../say.js';
 
 describe('loadConfig', () => {
@@ -202,6 +204,28 @@ describe('loadConfig', () => {
     expect(presetCfg.voiceFile).toBe(
       path.join('/plug', 'voices/echan-irodori.voice.gguf')
     );
+  });
+});
+
+describe('loadConfig asr', () => {
+  /** @param {object} user */
+  const load = (user) =>
+    loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify(user)),
+      '/home/me'
+    );
+
+  test('should default to Qwen3-ASR 0.6B and pass any model name through', () => {
+    expect(load({}).asr).toBe('qwen3-asr-0.6b');
+    expect(load({ asr: 'cohere-transcribe-2.0' }).asr).toBe(
+      'cohere-transcribe-2.0'
+    );
+  });
+
+  test('should treat false like null: the check is off', () => {
+    expect(load({ asr: false }).asr).toBeNull();
+    expect(load({ asr: null }).asr).toBeNull();
   });
 });
 
@@ -434,6 +458,71 @@ describe('playerArgs', () => {
 /** PCM of `seconds` at 44.1 kHz. @param {number} seconds */
 const pcm = (seconds) => Buffer.alloc(Math.round(2 * 44100 * seconds));
 
+/**
+ * A 200 Hz tone at `amp` for `seconds`, then `tail` seconds at `tailAmp`.
+ *
+ * @param {number} seconds
+ * @param {{ amp?: number, tail?: number, tailAmp?: number, rate?: number }} [opts]
+ */
+const tone = (
+  seconds,
+  { amp = 10000, tail = 0, tailAmp = 0, rate = 48000 } = {}
+) => {
+  const n = Math.round(seconds * rate);
+  const m = Math.round(tail * rate);
+  const out = Buffer.alloc(2 * (n + m));
+  for (let i = 0; i < n + m; i++) {
+    const a = i < n ? amp : tailAmp;
+    out.writeInt16LE(
+      Math.round(a * Math.sin((2 * Math.PI * 200 * i) / rate)),
+      2 * i
+    );
+  }
+  return out;
+};
+
+describe('tailSounding', () => {
+  test('should flag a take that still sounds in its last 50 ms', () => {
+    expect(tailSounding(tone(1), 48000)).toBe(true);
+  });
+
+  test('should accept a take that ends in silence', () => {
+    expect(tailSounding(tone(1, { tail: 0.1 }), 48000)).toBe(false);
+  });
+
+  test('should draw the line 35 dB below the loudest 50 ms', () => {
+    // 10000 → 100 is -40 dB (ends quietly); 10000 → 300 is about -30 dB (still sounding).
+    expect(tailSounding(tone(1, { tail: 0.1, tailAmp: 100 }), 48000)).toBe(
+      false
+    );
+    expect(tailSounding(tone(1, { tail: 0.1, tailAmp: 300 }), 48000)).toBe(
+      true
+    );
+  });
+
+  test('should measure whole 50 ms frames from the start and ignore a partial last frame', () => {
+    // 1.0 s of tone, 50 ms of silence, then 10 ms of tone that does not fill a frame.
+    const take = Buffer.concat([tone(1, { tail: 0.05 }), tone(0.01)]);
+    expect(tailSounding(take, 48000)).toBe(false);
+  });
+
+  test('should return at once for a sample rate too low to hold a 50 ms frame', () => {
+    expect(tailSounding(tone(1), 10)).toBe(false);
+    expect(tailSounding(tone(1), 0)).toBe(false);
+  });
+
+  test('should not flag silence, a take under two frames, or an odd byte count', () => {
+    expect(tailSounding(Buffer.alloc(96000), 48000)).toBe(false);
+    expect(tailSounding(tone(0.08), 48000)).toBe(false);
+    expect(
+      tailSounding(
+        Buffer.concat([tone(1, { tail: 0.1 }), Buffer.alloc(1)]),
+        48000
+      )
+    ).toBe(false);
+  });
+});
+
 describe('speakAll', () => {
   test('should tag every request when the tagger answers within firstWaitMs', async () => {
     const synth = vi.fn(async () => ({ pcm: pcm(2), rate: 44100 }));
@@ -529,6 +618,64 @@ describe('speakAll', () => {
     expect(synth.mock.calls[1][1]).toEqual(expect.any(Number));
     expect(play).toHaveBeenCalledTimes(1);
     expect(log).toHaveBeenCalledWith(expect.stringMatching(/cut/));
+  });
+
+  test('should retry an Irodori take whose ending still sounds, then play the good one', async () => {
+    const cut = { pcm: tone(2), rate: 48000 };
+    const good = { pcm: tone(2, { tail: 0.1 }), rate: 48000 };
+    const synth = vi
+      .fn()
+      .mockResolvedValueOnce(cut)
+      .mockResolvedValueOnce(good);
+    const play = vi.fn();
+    const log = vi.fn();
+    const transcribe = vi.fn(async () => 'あいうえおかきくけこ');
+    await speakAll(['あいうえおかきくけこ。'], {
+      tags: Promise.resolve({ tags: [null] }),
+      fallback: () => null,
+      firstWaitMs: 0,
+      synth,
+      play,
+      transcribe,
+      gapMs: 0,
+      verifyTakes: true,
+      tailCheck: true,
+      log,
+    });
+    expect(synth).toHaveBeenCalledTimes(2);
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalledWith(good.pcm, 48000);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringMatching(/cut ending.*attempt 1/)
+    );
+  });
+
+  test('should check Irodori endings with ASR off, and leave Drama endings alone', async () => {
+    const sounding = { pcm: tone(2), rate: 48000 };
+    const irodori = vi.fn(async () => sounding);
+    await speakAll(['あいうえおかきくけこ。'], {
+      tags: Promise.resolve({ tags: [null] }),
+      fallback: () => null,
+      firstWaitMs: 0,
+      synth: irodori,
+      play: vi.fn(),
+      gapMs: 0,
+      verifyTakes: true,
+      tailCheck: true,
+    });
+    expect(irodori).toHaveBeenCalledTimes(3);
+
+    const drama = vi.fn(async () => sounding);
+    await speakAll(['あいうえおかきくけこ。'], {
+      tags: Promise.resolve({ tags: [null] }),
+      fallback: () => null,
+      firstWaitMs: 0,
+      synth: drama,
+      play: vi.fn(),
+      gapMs: 0,
+      verifyTakes: true,
+    });
+    expect(drama).toHaveBeenCalledTimes(1);
   });
 
   test('should not retry when verifyTakes is false', async () => {
@@ -1165,6 +1312,150 @@ describe('synthesize', () => {
       steps: 16,
       speed: 1.05,
     });
+  });
+});
+
+describe('formatIrodoriInput on v5', () => {
+  const v5 = loadConfig(
+    '/plug',
+    vi.fn(() => JSON.stringify({ model: 'irodori-tts-v5' })),
+    '/home/me'
+  ).irodori;
+
+  test('should map each plugin tag to its v5 English tag', () => {
+    expect(
+      formatIrodoriInput(
+        '[甘えるように]ねえ。[優しく]えらいね。[からかうように]ほらほら。[呆れたように]はぁ。[心配そうに]大丈夫？[得意げに]当然よね。',
+        v5,
+        5
+      )
+    ).toBe(
+      '[cutesy tone]ねえ。[gentle]えらいね。[playfully teasing]ほらほら。[playfully exasperated]はぁ。[concerned]大丈夫？[playfully smug]当然よね。'
+    );
+  });
+
+  test('should whisper only up to the end of that sentence so v5 can start early', () => {
+    expect(
+      formatIrodoriInput('[囁き]ないしょだよ。でもね、えらいよ。', v5, 5)
+    ).toBe('<whisper>ないしょだよ。</whisper>でもね、えらいよ。');
+    expect(formatIrodoriInput('[囁き]ほんとに？！うん。', v5, 5)).toBe(
+      '<whisper>ほんとに？！</whisper>うん。'
+    );
+    expect(formatIrodoriInput('ねえ、[囁き]ここだけの話', v5, 5)).toBe(
+      'ねえ、<whisper>ここだけの話</whisper>'
+    );
+  });
+
+  test('should close a whisper before the next tag so tags never nest', () => {
+    expect(
+      formatIrodoriInput('[囁き]ないしょ、[優しく]えらいよ。', v5, 5)
+    ).toBe('<whisper>ないしょ、</whisper>[gentle]えらいよ。');
+  });
+
+  test('should strip unmapped tags so no tag is read aloud', () => {
+    expect(formatIrodoriInput('[謎タグ]すごいよ。[]ね。', v5, 5)).toBe(
+      'すごいよ。ね。'
+    );
+  });
+
+  test('should keep emoji on v4 even with a tagMap present', () => {
+    expect(formatIrodoriInput('[囁き]ないしょだよ。', v5, 4)).toBe(
+      '👂ないしょだよ。'
+    );
+    expect(formatIrodoriInput('[優しく]えらいね。', v5)).toBe('🫶えらいね。');
+  });
+
+  test('should take a user tagMap over the defaults, scoping any <tag> value', () => {
+    const cfg = loadConfig(
+      '/plug',
+      vi.fn(() =>
+        JSON.stringify({
+          model: 'irodori-tts-v5',
+          irodori: {
+            tagMap: { '[優しく]': '<soft>', '[得意げに]': '' },
+          },
+        })
+      ),
+      '/home/me'
+    );
+    expect(cfg.irodori.tagMap['[からかうように]']).toBe('[playfully teasing]');
+    expect(
+      formatIrodoriInput('[優しく]えらいね。[得意げに]ふふん。', cfg.irodori, 5)
+    ).toBe('<soft>えらいね。</soft>ふふん。');
+  });
+
+  test('should send v5 tags in the request body for a v5 model and emoji for v4.1', () => {
+    const v5Cfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ model: 'irodori-tts-v5-16' })),
+      '/home/me'
+    );
+    expect(
+      speechRequestBody('echan', '[からかうように]ほらほら。', v5Cfg)
+    ).toEqual({
+      input: '[playfully teasing]ほらほら。',
+      voice: 'echan',
+      response_format: 'pcm',
+      steps: 16,
+    });
+    const mfCfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ model: 'irodori-tts-mf' })),
+      '/home/me'
+    );
+    expect(
+      speechRequestBody('echan', '[からかうように]ほらほら。', mfCfg).input
+    ).toBe('😏ほらほら。');
+  });
+
+  test('should keep consecutive scoped tags separate when packing for v5 so later sentences stay whispered', () => {
+    const v5Cfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ model: 'irodori-tts-v5' })),
+      '/home/me'
+    );
+    const mfCfg = loadConfig(
+      '/plug',
+      vi.fn(() => JSON.stringify({ model: 'irodori-tts-mf' })),
+      '/home/me'
+    );
+    const noPack = scopedTags(v5Cfg);
+    expect([...noPack]).toEqual(['[囁き]']);
+    expect(scopedTags(mfCfg).size).toBe(0);
+
+    const packed = packPart(
+      {
+        requests: [
+          'ないしょだよ。',
+          'ここだけの話だよ。',
+          'えらいね。',
+          'すごいね。',
+        ],
+        tags: ['[囁き]', '[囁き]', '[優しく]', '[優しく]'],
+      },
+      45,
+      50,
+      35,
+      noPack
+    );
+    expect(packed).toEqual({
+      requests: [
+        'ないしょだよ。',
+        'ここだけの話だよ。',
+        'えらいね。すごいね。',
+      ],
+      tags: ['[囁き]', '[囁き]', '[優しく]'],
+    });
+    expect(
+      packed.requests.map(
+        (r, i) =>
+          speechRequestBody('echan', `${packed.tags[i]}${r}`, v5Cfg).input
+      )
+    ).toEqual([
+      '<whisper>ないしょだよ。</whisper>',
+      '<whisper>ここだけの話だよ。</whisper>',
+      '[gentle]えらいね。すごいね。',
+    ]);
   });
 });
 
