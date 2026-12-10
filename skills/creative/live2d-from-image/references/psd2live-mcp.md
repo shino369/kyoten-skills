@@ -29,7 +29,7 @@
 ## `layout.json` (`psd2live-layout` v1)
 
 Painter order: **back to front** (first entry is drawn furthest back).
-Full semantic tag vocabulary: [PSD2Live `PSD_LAYER_SPEC.md#semantic-tags`](https://github.com/tsunehimatoi/psd2live/blob/main/docs/en/spec/PSD_LAYER_SPEC.md#semantic-tags).
+Full semantic tag vocabulary: [PSD2Live `PSD_LAYER_SPEC.md#semantic-tags`](https://github.com/tsunehimatoi/psd2live/blob/master/docs/en/spec/PSD_LAYER_SPEC.md#semantic-tags).
 
 ```json
 {

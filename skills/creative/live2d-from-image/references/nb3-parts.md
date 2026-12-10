@@ -154,7 +154,7 @@ keys. Edit the template into `parts_map.json`:
   written to `layout.json`. A Method A mouth needs both: the closed mouth with `layout: false` (so
   the face base under it keeps NB3's skin instead of a re-projected closed mouth), and the open
   mouth, tagged `["mouth", "open"]`, with `check: false` and `reproject: false`.
-- `tags` and `group` pass through to `layout.json` ([PSD2Live semantic tags](https://github.com/tsunehimatoi/psd2live/blob/main/docs/en/spec/PSD_LAYER_SPEC.md#semantic-tags)).
+- `tags` and `group` pass through to `layout.json` ([PSD2Live semantic tags](https://github.com/tsunehimatoi/psd2live/blob/master/docs/en/spec/PSD_LAYER_SPEC.md#semantic-tags)).
 
 ## 4. `l2d nb3-import`
 

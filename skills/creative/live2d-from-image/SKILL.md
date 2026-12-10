@@ -105,7 +105,7 @@ Read only the references relevant to the current stage:
      )
      ```
 
-   - Follow [references/rig-patterns.md](references/rig-patterns.md) for sprite scale/placement calibration, variant alignment, whole-eye tagging pitfalls, Method A mouth, headwear parallax, and prop toggles, and refer to [PSD2Live semantic tags](https://github.com/tsunehimatoi/psd2live/blob/main/docs/en/spec/PSD_LAYER_SPEC.md#semantic-tags) when assigning `"tags"` in `layout.json`.
+   - Follow [references/rig-patterns.md](references/rig-patterns.md) for sprite scale/placement calibration, variant alignment, whole-eye tagging pitfalls, Method A mouth, headwear parallax, and prop toggles, and refer to [PSD2Live semantic tags](https://github.com/tsunehimatoi/psd2live/blob/master/docs/en/spec/PSD_LAYER_SPEC.md#semantic-tags) when assigning `"tags"` in `layout.json`.
 
 4. **Nano Banana 3 parts (Case 3):** follow [references/nb3-parts.md](references/nb3-parts.md). Cut out one source per look, have the user generate the parts with its prompt set, then:
 
