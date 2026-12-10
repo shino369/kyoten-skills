@@ -124,14 +124,14 @@ export const MODEL_PRESETS = Object.freeze({
     engine: /** @type {'irodori'} */ ('irodori'),
     steps: /** @type {number | null} */ (40),
     summary:
-      'Irodori-TTS v5 Small (40 steps, best reading, English tags; speech.cpp 0.15.0+)',
+      'Irodori-TTS v5 Small (40 steps, recommended v5 preset, ~1.8 GiB; speech.cpp 0.15.0+)',
   },
   'irodori-tts-v5-16': {
     model: 'irodori-tts-v5',
     engine: /** @type {'irodori'} */ ('irodori'),
     steps: /** @type {number | null} */ (16),
     summary:
-      'Irodori-TTS v5 Small (16 steps, faster first audio; speech.cpp 0.15.0+)',
+      'Irodori-TTS v5 Small (16 steps, faster first audio, ~1.8 GiB; speech.cpp 0.15.0+)',
   },
   'irodori-tts-large': {
     model: 'irodori-tts-large',
