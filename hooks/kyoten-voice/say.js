@@ -43,7 +43,7 @@ export function looksCut(bytes, rate, input) {
   );
 }
 
-/** Tail check frame and threshold, as measured on Irodori-TTS v5 takes (study §2). */
+/** Tail check frame and threshold: flagged 18 of 120 Irodori v5 takes and 0 of 80 v4.1 takes (study §2). */
 const TAIL_FRAME_SECONDS = 0.05;
 const TAIL_SOUNDING_DB = -35;
 
