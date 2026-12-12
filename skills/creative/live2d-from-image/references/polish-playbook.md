@@ -78,7 +78,10 @@ box-filter down). Back to front:
 
 ## 3. Shut Shapes ("o", "^")
 
-For an expression whose closed mouth has its own shape:
+When a round rest and the speaking mouth share a contour, try
+[one continuously deforming rim](rigging-checks.md#choose-one-mouth-path-for-each-expression)
+first. It keeps a skin-coloured notch transparent when blush changes. The following
+stepped approach suits distinct drawings that cannot share a clean deformation.
 
 1. **Draw the shape on a soft patch of the face's own skin**, copied from the face texture at the
    same density. The patch's opaque core covers the fitted mouth in every path it is used with;
@@ -97,8 +100,9 @@ For an expression whose closed mouth has its own shape:
    0…1, so linear opacity keys leave the shape half transparent mid-fade. Key every sprite of the
    shape at 0.048 → opacity 0 and 0.05 → opacity 1. Check 0.025 (hidden) and 0.1 (shown, mouth
    still covered).
-5. **Use at most three axes per mesh** (the `.moc3` limit): shape parameter × `ParamMouthOpenY` ×
-   `ParamTongue`. Leave the blush tint unkeyed on the patch (under 1.5 levels at `ParamCheek` 0.3).
+5. **Budget three axes per mesh** for this PSD2Live export. Use the shape parameter,
+   `ParamMouthOpenY` and `ParamTongue`. Check the patch at every cheek tint. If its edge
+   appears, narrow the cover or use a shared tint on a parent with room for the axis.
 6. **Draw order:** closed line, then the patches and frames, then the open-mouth parts, so a patch
    never covers an opening mouth. Put the nose and blush layers above the patches.
 

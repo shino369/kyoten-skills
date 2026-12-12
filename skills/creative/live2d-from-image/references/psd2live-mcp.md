@@ -248,8 +248,9 @@ These hold for edits made through the MCP session (for example in a build hook a
   `opacity` explicitly on both the keys where the mesh shows (1.0) and where it hides (0.0).
 - **Adding keys for an existing parameter:** a no-op shape adds no keys. Author a tiny nudge
   (`translate` `[0, 1e-4]`) at each value you need.
-- **At most three axes per mesh** in `.moc3` keyform grids; plan which parameters each mesh is
-  keyed on.
+- **Budget three directly bound axes per object** for this PSD2Live export path.
+  Four-axis grids also produced approximations on warps in 3.10.0. Inspect the
+  [parent and child grids](motion-diagnostics.md) and compare native losses before delivery.
 - **A layout `variant` toggle parameter takes no keys on other axes.** If the parameter must
   combine with others on one mesh (for example `ParamTongue` with the mouth axes), create it with
   `author_axes` instead.
