@@ -71,6 +71,10 @@ time; CER by Qwen3-ASR 1.7B):
 
 | Model                         | Device                      | First audio p50 | RTFx | CER  |
 | ----------------------------- | --------------------------- | --------------- | ---- | ---- |
+| `irodori-tts-v5-mf` Q8_0      | Apple M5, Metal             | 0.139 s         | 7.6  | 3.2% |
+| `irodori-tts-v5-mf` Q8_0      | RTX 2080, Vulkan            | 0.125 s         | 12   | 4.8% |
+| `irodori-tts-v5` Q8_0, 40 st. | Apple M5, Metal             | 1.22 s          | 2.5  | 3.0% |
+| `irodori-tts-v5` Q8_0, 40 st. | RTX 2080, Vulkan            | 1.08 s          | 3.3  | 3.0% |
 | `irodori-tts-mf` F16          | Apple M5, Metal             | 0.16 s          | 9.0  | 6.1% |
 | `irodori-tts-mf` F16          | RTX 2080, Vulkan            | 0.12 s          | 18   | 6.4% |
 | `irodori-tts`, 16 steps       | Apple M5, Metal             | 0.75 s          | 4.9  | 3.2% |
@@ -79,16 +83,66 @@ time; CER by Qwen3-ASR 1.7B):
 | `drama-3` (base) `Q4_K`       | RTX 5090, Vulkan            | 0.14 s          | 2.6  | 1.2% |
 | `drama-3` (base) `Q4_K`       | RTX 2080 8 GB + CPU experts | 0.57 s          | 0.55 | 2.3% |
 
+Quantization note from speech.cpp's model page: `irodori-tts-v5` and `irodori-tts-v5-mf` default to
+`Q8_0` (~1.66 GB, ~1.7 GiB M5 / ~1.9 GiB RTX 2080 VRAM, matching `F16` CER in two-thirds the
+memory). Avoid `irodori-tts-v5-mf:q4_k`: it hit 15.6% CER on M5 due to tail word repetition on one
+long sentence (`Q8_0`/`Q6_K`/`Q5_K` stayed at 1.8–4.8%).
+
 The StudioYebisu card reports Drama-3-Japanese `Q4_K` at RTFx about 0.23 on CPU only, and the IQ3
 file with its CUDA patch at RTFx 3.9 and 0.28 s first audio on an RTX 4090.
 
-## Windows RTX 5090 spot-check (2026-12-04)
+## Irodori-TTS v5 and take-checker measurements (`kyoten-voice`, 2026-12-10)
 
-Windows x64, RTX 5090 (32 GB), speech.cpp 0.11.4 official Vulkan build (`Vulkan0`, default flags,
-no `GGML_VK_DISABLE_*` needed), whispered Japanese ASMR takes after first-run shader compile:
+Apple M4 Pro, Metal, speech.cpp 0.15.0 (v4.1 as F16; v5 as Q8_0, ~1.8 GiB), heard CER over two
+seeds:
 
-| Model                       | Load      | First audio | RTFx    | Notes                                                                                |
-| --------------------------- | --------- | ----------- | ------- | ------------------------------------------------------------------------------------ |
-| `irodori-tts-mf` F16        | 0.8–1.5 s | 0.10–0.11 s | 47–63   | Both `--voice none` and voice file                                                   |
-| `irodori-tts` F16, 40 steps | 1.1 s     | 0.44–0.48 s | 17–18   | Voice file, 3-sentence ASMR                                                          |
-| Drama-3-Japanese `Q4_K`     | 5.6–6.7 s | 0.09–0.50 s | 3.0–3.6 | Full GPU, zero `not finite` errors; 0.09–0.21 s warm cached voice via `speech serve` |
+| Preset              | Heard CER     | First audio p50 | RTFx | Notes                                             |
+| ------------------- | ------------- | --------------- | ---- | ------------------------------------------------- |
+| `irodori-tts-mf`    | 4.31% / 2.65% | 0.16 s          | 9.7  | v4.1, fastest; first audio under 0.2 s            |
+| `irodori-tts-16`    | 1.66% / 1.66% | 0.72 s          | 4.6  | v4.1 RF, lowest CER here                          |
+| `irodori-tts-v5-16` | 2.82% / 3.65% | 0.86 s          | 4.2  | v5 at 16 steps; keeps ahead of playback           |
+| `irodori-tts-v5`    | 2.82% / 2.49% | 2.03 s          | 2.2  | v5 at 40 steps; long sentences can stall a stream |
+
+- Leaving `<whisper>` open across several sentences raised v5 first audio from 1.1–2.1 s to
+  4.0–4.4 s; close scoped tags per sentence.
+- v5 stopped mid-word in **18 of 120** takes (v4.1: **0 of 80**), and runs ~3–4 dB quieter than
+  Drama with a constant ~−50 dB silence floor (Drama: ~−70 dB).
+- ASR take checkers measured across 45 good takes, 5 known-bad Drama takes, and those 18 cut v5
+  endings:
+  - `qwen3-asr-0.6b` (~1.1 GiB): 4/45 false rejections, 5/5 bad Drama caught, **14/18** cut v5
+    endings caught.
+  - `cohere-transcribe-2.0` (~2.5 GiB, speech.cpp 0.15.0+): 1/45 false rejections, 5/5 bad Drama
+    caught, only **5/18** cut v5 endings caught (fills missing endings from context).
+  - Combining ASR with the 50 ms `-35 dB` tail-energy check (`tailSounding`, Irodori only) catches
+    the remaining cut endings.
+
+## CPU-only (`irodori-cpu` vs `speech.cpp`, 2026-12-11)
+
+Upstream measurement on GCP `c4d-highcpu-4` (AMD EPYC 9B45, 4 vCPU, Linux x64), 20 Japanese
+sentences (~150 s audio), RTFx (higher is faster), CER via `qwen3-asr-1.7b`:
+
+| Runtime & model                              | `f32`         | `bf16` (AVX512_BF16) | `int8` (AVX512_VNNI) |
+| -------------------------------------------- | ------------- | -------------------- | -------------------- |
+| `irodori-cpu` `irodori-tts-v5-mf`, 4 threads | 2.18          | 3.02                 | 4.03                 |
+| `irodori-cpu` `irodori-tts-v5` 40 st., 4 thr | 0.340         | 0.543                | 0.750                |
+| `irodori-cpu` `irodori-tts-v5` 16 st., 4 thr | 0.728         | 1.124                | 1.549                |
+| `irodori-cpu` `v5-mf`, 1.5-CPU cap, 2 thr    | 1.68          | 2.46                 | 3.25                 |
+| `speech.cpp` CPU worker `v5-mf` / `v5` 40 st | 0.374 / 0.094 | —                    | —                    |
+| `irodori-cpu` CER (`v5-mf` / `v5`)           | 1.74% / 1.00% | 1.82% / 1.08%        | 1.16% / 0.91%        |
+| `irodori-cpu` peak memory (`v5-mf`)          | 3.1 GiB       | 3.0 GiB              | 2.4 GiB              |
+
+On Muse VMs (4 vCPUs capped near ~1.5 CPUs, AMD EPYC 9D25), `irodori-cpu` with `irodori-tts-v5-mf`
+and `--threads 2 --precision int8` measured ~1.1–1.3 RTFx (roughly half on VMs with other CPUs).
+
+## Windows RTX 5090 spot-checks (2026-12-04 & 2026-12-13)
+
+Windows x64, RTX 5090 (32 GB), official Vulkan builds (`Vulkan0`, default flags, no
+`GGML_VK_DISABLE_*` needed), warm `speech serve` with voice file:
+
+| Model                              | speech.cpp | Load      | First audio / wall | RTFx    | Notes                                                                                |
+| ---------------------------------- | ---------- | --------- | ------------------ | ------- | ------------------------------------------------------------------------------------ |
+| `irodori-tts-v5` Q8_0, 40 steps    | 0.15.0     | 1.07 s    | 0.63 s (6.64 s)    | 10.5    | Whispered ASMR (`<whisper>[gentle, breathy]…`) with shared v4.1 `.voice.gguf`        |
+| `irodori-tts-v5` Q8_0, 16 steps    | 0.15.0     | 1.07 s    | 0.29 s (6.64 s)    | 23.0    | Same line; voice-caption design (`--voice none`, 3.32 s take) ran at 11.4 RTFx       |
+| `irodori-tts-mf` F16 (v4.1)        | 0.11.4     | 0.8–1.5 s | 0.10–0.11 s        | 47–63   | Both `--voice none` and voice file                                                   |
+| `irodori-tts` F16, 40 steps (v4.1) | 0.11.4     | 1.1 s     | 0.44–0.48 s        | 17–18   | Voice file, 3-sentence ASMR                                                          |
+| Drama-3-Japanese `Q4_K`            | 0.11.4     | 5.6–6.7 s | 0.09–0.50 s        | 3.0–3.6 | Full GPU, zero `not finite` errors; 0.09–0.21 s warm cached voice via `speech serve` |
