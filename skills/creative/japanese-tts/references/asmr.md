@@ -44,16 +44,18 @@ memory or the MIT licence constrains the run.
 - **Repeat inline tags on every split line.** Each Drama request is independent, so inline tags
   like `[耳元で][囁き]` on sentence 1 do not carry over to sentence 2. Repeat the whisper tags on
   every split request to keep the soft close-mic delivery locked from start to finish.
-- **Vary inline tags across beats** so a multi-minute script breathes naturally instead of droning:
+- **Vary inline tags across beats** so a multi-minute script breathes naturally instead of droning
+  (on Irodori v5, always close `<whisper>…</whisper>` at the end of each sentence; if a v5 whisper
+  comes out half voiced, try another seed or raise `cfg_scale_tag` to ~8 on `irodori-tts-v5`):
 
-| Beat                    | Drama inline tags           | Irodori emoji |
-| ----------------------- | --------------------------- | ------------- |
-| Opening ear-whisper     | `[耳元で][囁き]`            | `👂`          |
-| Close breathy whisper   | `[耳元で][息多めに][囁き]`  | `👂😮‍💨`        |
-| Gentle reassurance      | `[優しく][囁き]`            | `👂🫶`        |
-| Playful teasing, giggle | `[くすくす笑い][囁き]`      | `👂🤭` / `😏` |
-| Soft sigh or pause      | `[吐息]` / `[一呼吸おいて]` | `😮‍💨` / `⏸️`   |
-| Sleepy wind-down        | `[眠そうに][囁き]`          | `👂😪`        |
+| Beat                    | Drama inline tags           | Irodori v5 tags                                                | Irodori v4.1 emoji |
+| ----------------------- | --------------------------- | -------------------------------------------------------------- | ------------------ |
+| Opening ear-whisper     | `[耳元で][囁き]`            | `<whisper>[hushed, breathy]…</whisper>`                        | `👂`               |
+| Close breathy whisper   | `[耳元で][息多めに][囁き]`  | `<whisper>[soft breathy sigh][breathy]…</whisper>`             | `👂😮‍💨`             |
+| Gentle reassurance      | `[優しく][囁き]`            | `<whisper>[gentle]…</whisper>`                                 | `👂🫶`             |
+| Playful teasing, giggle | `[くすくす笑い][囁き]`      | `<whisper>[soft breathy giggle][playfully teasing]…</whisper>` | `👂🤭` / `😏`      |
+| Soft sigh or pause      | `[吐息]` / `[一呼吸おいて]` | `[breathy sigh]` / `[pause]`                                   | `😮‍💨` / `⏸️`        |
+| Sleepy wind-down        | `[眠そうに][囁き]`          | `<whisper>[sleepy, soft]…</whisper>`                           | `👂😪`             |
 
 ## 3. Generate, retry, and audit every segment
 
@@ -67,7 +69,9 @@ memory or the MIT licence constrains the run.
 - **Fast automated triage before listening:**
   - Reject takes where `X-Speech-Stop` is not `complete`, duration is `< 0.3 s`, or speaking rate
     exceeds ~7–8 characters per second. Complete whispered ASMR typically runs **1.5–4 characters
-    per second**.
+    per second**. On Irodori-TTS v5, also reject takes whose last complete 50 ms frame RMS is within
+    **35 dB** of the loudest 50 ms frame (catches mid-word v5 cut endings that ASR fills in from
+    context; do not apply to Drama).
   - For batch ASR scoring, strip `[...]` tags and punctuation, fold katakana (`ァ–ヶ`) to hiragana,
     and compute sequence-match coverage against the target line: `< 0.6` reliably catches cut-offs
     or dropped clauses, and `< 0.8` flags lines worth a closer check.
