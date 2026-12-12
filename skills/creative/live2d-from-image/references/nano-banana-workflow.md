@@ -38,15 +38,23 @@ All non-part pixels must be transparent. Keep a transparent background transpare
 Return one file per layer. Do not tile the images, label them or add shadows.
 
 1. Background only. Leave it empty for this transparent source.
-2. Rear hair including the hidden portion behind the head and torso.
-3. Clothed torso and neck with uninterrupted shoulders, continuing under the hair.
-4. Head with its facial features, complete forehead and both ear bases, without hair.
-5. The two raised forearms, sleeves and hands, continuing to their elbow joins.
-6. Bangs and face-framing strands, complete at the roots, without the rear hair.
+2. Rear hair and both ponytails with their ties. Complete the hidden roots.
+3. Clothed body from neck to boots with arms, hands and tail. Fill under the hair.
+4. Head with its facial features, complete forehead and both ears, without hair.
+5. Bangs, cowlick and curled front locks. Restore the hair hidden by the pin.
+6. Star pin with all three strings, beads and pendants.
 
 Complete only the covered areas of each part. Recombining the six files at their
 original coordinates should reproduce this drawing.
 ```
+
+![Six NB3 layers beside their composite. Both hair layers contain the same curls.](../assets/examples/layers.webp)
+
+**Inspect the split.** One call returned six full-canvas PNGs, including the
+transparent background. The tiles above are enlarged individually for inspection.
+At an alpha threshold of 128/255, the union of the masks matched the source silhouette
+with 99.83% IoU. Yet both 02 and 05 contain the same curls. Moving 05 would reveal a
+second pair. Keep the curls in 05 and repair the rear layer before rigging.
 
 Adapt the list to the artwork. Keep one motion boundary per final part. This first pass
 can group pieces that are easy to separate locally. Split disjoint arms by side and
@@ -71,37 +79,70 @@ Start from a clean front render with no controls or overlays. Use the same hair,
 framing and gaze in each cell. Request each of the following as **one** sheet or map.
 Reserve these files for comparison, outside the rig's parts directory.
 
-**Face matrix.** A 5 × 5 sheet makes the diagonals and the transition
-into them easy to compare. The example studies used ±60° at the outside for exploration.
-For a direct comparison, substitute the rig's reachable endpoints and half steps.
+**Face matrix.** Start with **3 × 3**. Nine cells give the artist room to show
+the centre, four cardinal turns and four diagonals without crowding the page.
+Substitute the model's reachable endpoints. Test the intermediate positions by
+scrubbing the rig. If one corner is wrong, ask for just that view with the centre
+as reference.
 
 ```text
-Draw this exact character in a 5 by 5 head-and-shoulders grid, same camera, scale,
-lighting, expression and eye opening in all cells. Centre cell matches the input.
-Columns turn the nose toward screen left through front to screen right, in order
-−30, −15, 0, +15, +30 degrees. Rows show chin up through level to chin down,
-+20, +10, 0, −10, −20 degrees. Keep head roll zero and eyes on the viewer.
+Draw this exact character in one 3 by 3 head-and-shoulders grid of nine equal
+cells. Keep the camera, scale, lighting, expression and eye opening consistent.
+Centre cell matches the input. Turn the head, keeping the eyes on the viewer.
+Columns from left to right show the nose toward screen left, front and screen
+right (−30, 0, +30 degrees). Rows from top to bottom show chin up, level and
+chin down (+20, 0, −20 degrees). Combine both actions at the four corners.
+Keep head roll zero.
 Show the far eye narrowing, the cheek contour, the fringe crossing the forehead
 and the strands resting against the jaw. Preserve eye colours, pupil design and
 the exact number of accessories. Plain background, no labels or borders.
 ```
 
-- **Eye close-ups.** Repeat as a 3 × 3 grid with only endpoints and centre. Frame both
-  brows, both eyes, nose bridge and cheek tops together. Ask for the source's eye
-  opening explicitly. For round eyes, say “wide open in every cell”. For a straight
-  upper lid, specify a straight stroke with the original wing. Reject invented pupils,
-  closed lids or changed expressions. Check the whites and irises separately.
-- **Depth map.** Ask for “one grayscale image on the unchanged input canvas and pose.
-  White is closest, black is farthest. Use smooth shading across the face and a clear
-  step at every overlap of bangs, cheek locks, jaw, ears, neck, braid and back hair.
-  Omit text, line art and colour.” Use it to propose which edge covers which. A pale
-  decoration may be bright because of its colour. Confirm each crossing against the
-  source. Do not use brightness as a displacement field.
-- **Hair structure.** Ask for “front, three-quarter and profile views side by side.
-  Reveal where each lock starts relative to the ear, where it crosses the jaw and
-  where it gathers at the nape.” For a side braid, specify the sweep from crown to
-  the named screen side and the gathering point. A generic rear view can turn a
-  braid into a bob.
+![Nine head views. Rows vary pitch and columns vary yaw.](../assets/examples/face-matrix.webp)
+
+Read down the centre column to see the chin move toward the collar. Then compare
+both bottom corners for crown exposure. The mouth changes slightly between cells.
+Keep the original mouth when setting the head keys.
+
+### Eye close-ups
+
+Repeat the 3 × 3 grid at a tighter crop. Frame both brows, both eyes, nose bridge and
+cheek tops together. Ask for the source's eye opening explicitly. For round eyes, say
+“wide open in every cell”. For a straight upper lid, specify a straight stroke with
+the original wing. Reject invented pupils, closed lids or changed expressions.
+
+![Eye study showing the far eye narrowing on each turn.](../assets/examples/eyes.webp)
+
+Compare the magenta iris in the left and middle columns, then the amber iris in
+the middle and right. Pitch changes are subtle here. Use the full head sheet for
+pitch and [measure the eye axes](motion-diagnostics.md#measure-the-eyes-in-the-faces-coordinate-system)
+on the export.
+
+### Depth map
+
+Ask for “one grayscale image on the unchanged input canvas and pose. White is
+closest, black is farthest. Use smooth shading across the face and a clear step at
+every overlap of bangs, cheek locks, jaw, ears, neck, braid and back hair. Omit
+text, line art and colour.”
+
+![Front view and NB3 depth estimate with light fringe and dark ponytails.](../assets/examples/depth.webp)
+
+Use the step from the bright bangs to the darker ponytail to propose a draw order.
+A pale decoration may be bright because of its colour. Confirm each crossing against
+the source. Do not use brightness as a displacement field.
+
+### Hair structure
+
+Ask for “front, three-quarter and profile views side by side. Reveal where each lock
+starts relative to the ear, where it crosses the jaw and where it gathers at the nape.”
+For a side braid, specify the sweep from crown to the named screen side and the
+gathering point. A generic rear view can turn a braid into a bob.
+
+![Three hair views showing the tie behind the ear and a curl in front of the shoulder.](../assets/examples/hair-profile.webp)
+
+Trace the curl past the jaw toward the shoulder. The profile also brings the star
+onto the visible side. Anchor asymmetric details to the side established by the
+original drawing.
 
 Compare the rig and sheet row by row. First check whether the generated left and right
 views actually differ and agree with the requested directions. Use consistent evidence
@@ -120,6 +161,13 @@ every visible strand in its exact location and colour. Continue the root behind
 the ear to the marked hairline with a rounded end, matching the surrounding
 gradient and stroke width. Do not draw the ear, face, ribbon or other hair.
 ```
+
+![The original star and cords beside the completed hair and tie.](../assets/examples/hair-repair.webp)
+
+For the pin above, ask NB3 to remove the star, all strings, beads and pendants,
+then continue the hair gradient, outer stroke and folds of the tie underneath.
+Use only the newly revealed region. Toggle the pin off and swing the cords to
+check for duplicate lines.
 
 Change the end condition for the defect. Continue the shoulder underneath a cuff,
 close an ear base below the hairline, draw clean bangs under a removable clip, or

@@ -69,6 +69,11 @@ For local preparation or an existing rig, choose the matching path.
 
 Read only the references relevant to the current stage:
 
+- For visual examples, open the [six-layer split](assets/examples/layers.webp),
+  [3 × 3 face matrix](assets/examples/face-matrix.webp), [eye study](assets/examples/eyes.webp),
+  [depth estimate](assets/examples/depth.webp), [hair views](assets/examples/hair-profile.webp),
+  [hidden hair repair](assets/examples/hair-repair.webp) or [ponytail motion](assets/examples/hair-motion.webp).
+  These illustrate what to inspect. Use the current character's own artwork for generation.
 - Map a request in English or Japanese to the right rig operation with [16 Live2D terms and production checks](references/rigging-checks.md). Use this before splitting parts or adding axes.
 - For drifting eyes, hair that stalls or detaches, mouth transitions, moving seams and live parameter readouts, use [pose and motion diagnostics](references/motion-diagnostics.md).
 - Rig architecture, Case 1B sprite placement/alignment, eye tagging, 3-layer headwear & clipped cast shadows, blink-driven eye physics, XY multi-chain hair physics, and character case-study appendix: [references/rig-patterns.md](references/rig-patterns.md)

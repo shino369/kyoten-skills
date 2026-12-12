@@ -120,6 +120,15 @@ installed tool schema. Editor previews and exported motion can have different ga
 Separate three questions. Does the root stay attached? Does the keyed shape bend
 smoothly? Does the physics driver traverse the keys without hitting its limits?
 
+![Ponytail mesh sketch and measured motion at 15 points from tie to tip.](../assets/examples/hair-motion.webp)
+
+The left panel is an NB3 sketch. Build the actual triangles around the silhouette
+and keep the gap inside the loop open. The graph uses **measured vertices** from
+an exported rig at two fixed swing values. Each dot is the horizontal displacement
+from rest at that height. The tie stays in place, the middle moves about 38 model
+pixels each way and the sampled tip moves about 152. Compare the shape of the
+curves when tuning a different model. The distances depend on scale and hair length.
+
 - **Attachment.** Track root, first quarter, middle and tip relative to the moving
   parent. Test turns, down-diagonals and roll with swing at both ends. Scan a short
   strip across the tie or shoulder against a contrasting background. Ignore genuine
