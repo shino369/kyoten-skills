@@ -1,11 +1,11 @@
 ---
 name: live2d-from-image
-description: Turn a single character illustration or multi-part character sprites (such as Unity/KiriKiri extracted parts) into a rigged Live2D Cubism v5 model (.moc3, VTube Studio package, WebGL viewer, GIF, and optional 60fps showcase video) using local See-through part decomposition, native-pixel re-projection, and PSD2Live headless MCP without external generative image editing. Use whenever the user asks to turn an image, illustration, portrait, or character sprites into Live2D, .moc3, VTube Studio, PSD2Live, See-through rig, fix Live2D blink/mouth/headdress 3D parallax, polish an auto-rigged model through review rounds (layered mouth, shut mouth shapes, tongue out, eyelids, body follow, expression cross-fade ghosts), upgrade a Live2D WebGL viewer with independent prop toggles, or render a deterministic Live2D showcase video.
+description: Turn a single character illustration, multi-part character sprites (such as Unity/KiriKiri extracted parts), or a Nano Banana 3 (Gemini, Google Flow, Antigravity) parts set into a rigged Live2D Cubism v5 model (.moc3, VTube Studio package, WebGL viewer, GIF, and optional 60fps showcase video) using local See-through part decomposition or NB3 parts, registration and native-pixel re-projection, and PSD2Live headless MCP. Use whenever the user asks to turn an image, illustration, portrait, character sprites, or Nano Banana parts into Live2D, .moc3, VTube Studio, PSD2Live, See-through rig, fix Live2D blink/mouth/headdress 3D parallax, polish an auto-rigged model through review rounds (layered mouth, shut mouth shapes, tongue out, eyelids, body follow, expression cross-fade ghosts), upgrade a Live2D WebGL viewer with independent prop toggles or parameter sliders, or render a deterministic Live2D showcase video.
 ---
 
 # Image to Live2D (See-through + PSD2Live Headless MCP)
 
-Convert a character illustration or multi-part sprite set into a clean, repeatable Live2D Cubism v5 model (`.moc3`, VTube Studio, WebGL viewer, GIF) locally without external generative image editing (relying on See-through's built-in hidden-area completion and native-pixel re-projection).
+Convert a character illustration, a multi-part sprite set, or a Nano Banana 3 (NB3) parts set into a clean, repeatable Live2D Cubism v5 model (`.moc3`, VTube Studio, WebGL viewer, GIF). Hidden areas come from See-through's local completion or from NB3's drawing; the source's own pixels are re-projected wherever a part is visible.
 
 Two cross-platform CLI scripts handle the deterministic parts of the pipeline:
 
@@ -53,7 +53,13 @@ l2d() { uv run --no-project --no-config --no-build --exclude-newer P7D --python 
 
 ## Choose the Right Mode
 
-Inspect the user's input assets first and pick the matching path:
+Inspect hidden PSD groups, existing variants and older clean parts before decomposing anything.
+For layered extraction, face matrices, depth maps or missing surfaces, start with the
+[Nano Banana workflow](references/nano-banana-workflow.md). Prefer it for difficult overlaps
+when external processing is authorized. Use See-through for local decomposition. Either route
+can deliver the same registered layout. The See-through setup applies only to that route.
+
+For local preparation or an existing rig, choose the matching path.
 
 | Input available                                                   | Mode                       | Pipeline                                                                                                                               |
 | ----------------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -63,6 +69,13 @@ Inspect the user's input assets first and pick the matching path:
 
 Read only the references relevant to the current stage:
 
+- For visual examples, open the [six-layer split](assets/examples/layers.webp),
+  [3 × 3 face matrix](assets/examples/face-matrix.webp), [eye study](assets/examples/eyes.webp),
+  [depth estimate](assets/examples/depth.webp), [hair views](assets/examples/hair-profile.webp),
+  [hidden hair repair](assets/examples/hair-repair.webp) or [ponytail motion](assets/examples/hair-motion.webp).
+  These illustrate what to inspect. Use the current character's own artwork for generation.
+- Map a request in English or Japanese to the right rig operation with [16 Live2D terms and production checks](references/rigging-checks.md). Use this before splitting parts or adding axes.
+- For drifting eyes, hair that stalls or detaches, mouth transitions, moving seams and live parameter readouts, use [pose and motion diagnostics](references/motion-diagnostics.md).
 - Rig architecture, Case 1B sprite placement/alignment, eye tagging, 3-layer headwear & clipped cast shadows, blink-driven eye physics, XY multi-chain hair physics, and character case-study appendix: [references/rig-patterns.md](references/rig-patterns.md)
 - PSD2Live headless MCP setup (Windows/macOS/Linux), `layout.json` v1 & `post_rig.json` schemas with complete JSON examples, tag vocabulary link, strict ordering invariants, and export-loss / token-redaction rules: [references/psd2live-mcp.md](references/psd2live-mcp.md)
 - Upgraded independent-toggle `export_web` viewer, automated Playwright WebGL QA, and deterministic 60fps 120Hz-substep C2-spring video rendering with BGM muxing: [references/web-qa-and-video.md](references/web-qa-and-video.md)
@@ -131,6 +144,10 @@ l2d validate-moc3 "<out_dir>/export_moc3" --json
 ```
 
 ### Step 3: Visual & Live WebGL QA Loop
+
+First save a reference pose with its evaluated parameters. Compare the same pose, intermediate
+frames and motion in the new export. The [measurement guide](references/motion-diagnostics.md)
+shows how to distinguish art, geometry, physics and export problems.
 
 1. Inspect `export_report.json` (`moc3_validation.ok == true`, `vts_validation.ok == true`, zero unexpected `export_losses.total_dropped`, check `warnings` such as `physics_unmatched_outputs`) and review `poses_full.png`, `poses_face*.png`, and `poses_sabun*.png` for:
    - Eye blink alignment & closed-eye immunity on smile/gloom expressions
