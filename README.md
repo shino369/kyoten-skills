@@ -7,7 +7,7 @@ under `skills/` and `hooks/`:
 - `skills/dependencies/` — pnpm dependency and security maintenance (included in `kyoten` by default)
 - `skills/translation/` — EN ↔ JA ↔ zh-TW trilingual translation (included in `kyoten` by default)
 - `skills/engineering/` — design and test-first coding, code review and bug diagnosis, and primary-source research (included in `kyoten` by default)
-- `skills/creative/` — image cutout/recolouring, Unity/KiriKiri game image extraction, PSD flat-colour cleanup, image-to-Live2D rigging, and local Japanese TTS (opt-in)
+- `skills/creative/` — image cutout/recolouring, Unity/KiriKiri game image extraction, PSD flat-colour cleanup, and local Japanese TTS (opt-in)
 - `hooks/` — opt-in lifecycle hook plugins for `kyoten plugin` (e.g. `kyoten-voice` Japanese speech Stop hook)
 
 ## Install
@@ -26,7 +26,7 @@ kyoten plugin add --url shino369/kyoten-skills --skill transparent-background
 
 # inside the kyoten workspace
 pnpm plugin add --url shino369/kyoten-skills --skill game-image-extraction psd-flats-cleanup
-pnpm plugin add --url shino369/kyoten-skills --skill live2d-from-image japanese-tts
+pnpm plugin add --url shino369/kyoten-skills --skill japanese-tts
 
 kyoten plugin list --skill                 # what is installed
 kyoten plugin remove --skill japanese-tts  # undoable: moved to tasks/.trash/ for 7 days
@@ -47,6 +47,20 @@ npx skills add shino369/kyoten-skills --skill transparent-background --agent cla
 
 # with pnpm
 pnpm dlx skills add shino369/kyoten-skills --skill japanese-tts --agent claude-code codex -y
+```
+
+### Live2D has moved
+
+[Live2D From Image](https://github.com/shino369/live2d-from-image) now maintains the skill, examples, scripts and tests in one repository. It turns illustrations, separated PNGs or a PSD into a Cubism model, VTube Studio package and WebGL viewer.
+
+If you installed the old copy, save any local edits first. In kyoten, run `pnpm plugin remove --skill live2d-from-image` before adding the new source. Skip removal on a fresh install. After adding it, check that `skills-lock.local.json` lists `shino369/live2d-from-image` for this skill.
+
+```bash
+# Inside kyoten
+pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
+
+# Other workspaces
+pnpm dlx skills add shino369/live2d-from-image --skill live2d-from-image
 ```
 
 ## Available Skills
@@ -83,13 +97,13 @@ Lauren Tan), [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Mat
 
 Not installed by default during `kyoten` initialization; install individually when needed.
 
-| Skill                                                                       | Description                                                                                                                                                                                                                                                                                                                                                                               | Runtime                                                                                                      |
-| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| [`transparent-background`](skills/creative/transparent-background/SKILL.md) | Turn flat-background images into clean transparent PNGs, fix halos/specks, and recolour separate shapes.                                                                                                                                                                                                                                                                                  | `uv` (Python 3.12 + Pillow, NumPy, SciPy)                                                                    |
-| [`game-image-extraction`](skills/creative/game-image-extraction/SKILL.md)   | Extract, convert, and verify images from Unity (`*_Data`/Addressables) and KiriKiri2/Z (`.xp3`/TLG/PSB-PIMG) games.                                                                                                                                                                                                                                                                       | `uv` (Python 3.12 + Pillow, optional `UnityPy`)                                                              |
-| [`psd-flats-cleanup`](skills/creative/psd-flats-cleanup/SKILL.md)           | Clean up rough flats in a layered PSD so the paint follows the lineart; writes an editable PSD copy and a review PNG. By [staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper)).                                                                                                                                                         | `uv` (Python 3.12 + `psd-tools`, Pillow, NumPy, SciPy)                                                       |
-| [`live2d-from-image`](skills/creative/live2d-from-image/SKILL.md)           | Turn illustrations or sprite parts into Live2D Cubism v5 models (`.moc3`, VTS, WebGL, GIF) via See-through + PSD2Live; polish them through review rounds.                                                                                                                                                                                                                                 | `uv` (Python 3.12 + Pillow, NumPy, SciPy, `psd-tools`), PSD2Live, Node 24+                                   |
-| [`japanese-tts`](skills/creative/japanese-tts/SKILL.md)                     | Local Japanese TTS on `speech.cpp` and `irodori-cpu` (fast CPU-only Linux / Muse runtime) with Drama-3-Japanese (most expressive: anime voices, whispered ASMR) or Irodori-TTS v5 / v5-MF / v4.1 (fast, small, MIT): benchmarks, voice/style captions, Drama tags, v5 English tags & `<whisper>` / 60 s continuation, v4.1 emoji, shared `.voice.gguf` files, server & worker JSON Lines. | `speech.cpp` (Metal / Vulkan / CPU) or `irodori-cpu` (Linux x64 CPU), 1.7–22 GB of models, optional `ffmpeg` |
+| Skill                                                                       | Description                                                                                                                                                                                                                       | Runtime                                                |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| [`transparent-background`](skills/creative/transparent-background/SKILL.md) | Turn flat-background images into clean transparent PNGs, fix halos/specks, and recolour separate shapes.                                                                                                                          | `uv` (Python 3.12 + Pillow, NumPy, SciPy)              |
+| [`game-image-extraction`](skills/creative/game-image-extraction/SKILL.md)   | Extract, convert, and verify images from Unity (`*_Data`/Addressables) and KiriKiri2/Z (`.xp3`/TLG/PSB-PIMG) games.                                                                                                               | `uv` (Python 3.12 + Pillow, optional `UnityPy`)        |
+| [`psd-flats-cleanup`](skills/creative/psd-flats-cleanup/SKILL.md)           | Clean up rough flats in a layered PSD so the paint follows the lineart; writes an editable PSD copy and a review PNG. By [staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper)). | `uv` (Python 3.12 + `psd-tools`, Pillow, NumPy, SciPy) |
+
+| [`japanese-tts`](skills/creative/japanese-tts/SKILL.md) | Local Japanese TTS on `speech.cpp` and `irodori-cpu` (fast CPU-only Linux / Muse runtime) with Drama-3-Japanese (most expressive: anime voices, whispered ASMR) or Irodori-TTS v5 / v5-MF / v4.1 (fast, small, MIT): benchmarks, voice/style captions, Drama tags, v5 English tags & `<whisper>` / 60 s continuation, v4.1 emoji, shared `.voice.gguf` files, server & worker JSON Lines. | `speech.cpp` (Metal / Vulkan / CPU) or `irodori-cpu` (Linux x64 CPU), 1.7–22 GB of models, optional `ffmpeg` |
 
 ## Available Hooks (`hooks/`) — Opt-in
 
