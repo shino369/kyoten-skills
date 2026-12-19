@@ -2,8 +2,9 @@
 
 Tags come from the training data of
 [Aratako/Drama-3-Japanese](https://huggingface.co/Aratako/Drama-3-Japanese/blob/main/TAG_LIST.md)
-and were annotated automatically, so their effect varies and not all were tested one by one. That
-list also has a separate NSFW section. Write tags in square brackets where the effect should start.
+and were annotated automatically, so their effect varies. The
+145 tags under **Available Tags** are grouped below. The upstream list has a separate NSFW
+section. Write tags in square brackets where the effect should start.
 
 ## Caption examples (start of text, with `--voice none`)
 
@@ -16,8 +17,8 @@ list also has a separate NSFW section. Write tags in square brackets where the e
 | Calm older sister      | `[落ち着いた大人の女性。優しく包み込むように、ゆっくり話している。]`                         |
 | Sleepy                 | `[眠そうでぼんやりした女の子の声。ゆっくり、気だるげに話している。]`                         |
 
-A caption of many traits may come out differently with some seeds; a voice file gives the same
-voice every time.
+Use a short caption while casting. For a recurring speaker, use a reference voice file and
+keep the delivery tags. The reference improves consistency, but takes can still vary.
 
 ## Tags by use
 
@@ -51,6 +52,21 @@ voice every time.
 
 **Space and effects:** `[エコー]` `[リバーブ]` `[電話越しに]` `[スピーカー越しに]` `[遠くから]`
 `[口を塞がれて]` `[ナレーション]`
+
+**Hesitation and panic** — `[ためらいがちに]` `[どもりながら]` `[パニックで]` `[パニックになって]`
+`[勢いに任せて]` `[勢いよく]` `[声が震えて]` `[声を枯らして]`
+
+**Stronger emotions** — `[喜びを爆発させて]` `[興奮気味に]` `[感嘆して]` `[感嘆の声]`
+`[感心したように]` `[感心して]` `[徐々に感情を込めて]` `[徐々に怒りを込めて]`
+`[悔しげに]` `[悔しそうに]` `[苛立たしげに]` `[酔っ払って]`
+
+**Anger and distress** — `[吐き捨てるように]` `[嘲笑うように]` `[軽蔑するように]`
+`[声を荒らげて]` `[怒鳴り声で]` `[咆哮]` `[唸り声]` `[うめき声]` `[嗚咽]` `[泣き叫び]`
+`[小さな悲鳴]` `[悲鳴]` `[絶叫]` `[苦しげに]` `[苦しそうに]`
+
+**Breath and other sounds** — `[息も絶え絶えに]` `[息をのむ音]` `[息を吐きながら]`
+`[息を吐き出して]` `[息を吐き出す]` `[息を吐き出す音]` `[苦しげな息遣い]`
+`[鼻を鳴らして]` `[鼻を鳴らす]` `[鼻を鳴らす音]` `[舌なめずり]` `[水音]`
 
 ## Example lines
 

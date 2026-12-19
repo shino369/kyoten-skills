@@ -1,165 +1,123 @@
-# irodori-cpu (CPU-only runtime for Irodori-TTS v5)
+# irodori-cpu 0.2.0
 
-[nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu) (Apache-2.0) runs
-Irodori-TTS **v5-Small** and **v5-Small-MF** on machines without a GPU. It is a single C++17 binary
-(no Python, no CUDA) built for fast CPU inference on Linux x86-64 hosts, containers, and cloud VMs
-such as Muse.
+Use [irodori-cpu](https://github.com/nyosegawa/irodori-cpu/tree/v0.2.0) for CPU-only Irodori v5
+on Linux x86-64 or arm64 (glibc 2.34+) and Apple silicon (macOS 11+). This includes containers
+and Muse VMs. The runtime is Apache-2.0 and the four models are MIT. For Metal, Vulkan,
+native Windows, Drama, Irodori v4.1 or ASR use speech.cpp.
 
-On a 4-vCPU AMD EPYC host, `irodori-cpu` runs `irodori-tts-v5-mf` **5.8× faster** than `speech.cpp`
-on the same CPU (`2.18` vs `0.374` RTFx in `f32`, and up to `4.03` RTFx in `int8`).
+## Install and check
 
-## When to pick `irodori-cpu` vs `speech.cpp`
-
-| Need                                                                                     | Use               |
-| ---------------------------------------------------------------------------------------- | ----------------- |
-| GPU-less Linux x86-64 machine, container, or Muse VM (Irodori v5 / v5-MF)                | **`irodori-cpu`** |
-| macOS Apple Silicon (Metal), Windows/Linux GPU (Vulkan), or Drama-3 / Irodori v4.1 / ASR | **`speech.cpp`**  |
-| HTTP server (`speech serve`), real-time audio streaming, or `original_text` continuation | **`speech.cpp`**  |
-
-Platform scope: prebuilt releases target **Linux x86-64 (glibc 2.34+)** (Ubuntu 22.04+, Debian 12+,
-Fedora 35+, RHEL 9+). Source builds (`cmake -B build && cmake --build build -j`) work on other
-POSIX systems with CMake 3.20+ and a C++17 compiler. Its CLI tools use POSIX process/file APIs
-(`posix_spawnp`, `fcntl.h`), so native Windows is not supported — use WSL2 or `speech.cpp` on
-Windows.
-
-## Install and update
-
-Download the installer, inspect it, then run it (`install.sh` checks the release archive against
-`SHA256SUMS`, unpacks to `~/.local/share/irodori-cpu/<version>/`, and links
-`~/.local/bin/irodori-cpu`; `--no-modify-path` leaves shell startup files untouched):
+Inspect the installer first. It verifies the archive against SHA256SUMS and checks the release
+signature when `ssh-keygen` is available. The path below leaves shell startup files unchanged.
 
 ```sh
-f=$(mktemp) && curl -fsSL -o "$f" https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.sh
-less "$f"                       # read before running
-sh "$f" --no-modify-path
+f=$(mktemp) && curl -fsSL -o "$f" https://raw.githubusercontent.com/nyosegawa/irodori-cpu/v0.2.0/install.sh
+less "$f"
+sh "$f" --version 0.2.0 --no-modify-path
 ~/.local/bin/irodori-cpu --help
 ```
 
-Update an existing install with `~/.local/bin/irodori-cpu update` (`--check` only reports whether a
-newer release exists).
+Use the full path if the executable is outside PATH. Run `irodori-cpu update --check` to
+check for releases. On other POSIX hosts with CMake and C++17, build from source with
+`cmake -B build && cmake --build build -j` in the upstream checkout.
 
-Build from source on non-x86-64 POSIX hosts or older glibc:
+## Model choice
+
+| Model                 | Steps      | Voice caption | Q8_0 / F16 file |
+| --------------------- | ---------- | ------------- | --------------- |
+| `irodori-tts-v5-pdd4` | 4 fixed    | yes           | 1.76 / 2.85 GB  |
+| `irodori-tts-v5-pdd2` | 2 fixed    | yes           | 1.76 / 2.85 GB  |
+| `irodori-tts-v5-mf`   | 4 default  | no            | 1.65 / 2.73 GB  |
+| `irodori-tts-v5`      | 40 default | yes           | 1.66 / 2.75 GB  |
+
+Named models download on first use. Use `irodori-cpu pull MODEL` to fetch ahead of time.
+Q8_0 is the default file. Append `:f16` for F16, or give the path of a compatible speech.cpp GGUF.
+Get the actual [options](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/options.md)
+with `irodori-cpu options irodori-tts-v5-pdd4 --json`.
+
+- Choose PDD4 for fast voice design and longer passages. Reserve PDD2 for short lines.
+  Only PDD supports `--codec-decoder original|w768-48k|w384-48k`. Omit `--steps` on PDD.
+- MF works well for an existing voice. Choose RF for adjustable guidance such as
+  `--cfg-scale-tag`. All four accept `--instructions` for style and [v5 tags](irodori.md).
+- Use lowercase English tags for delivery and events, even if an older sample shows `[笑い]`.
+  Use `[soft breathy giggle]` for a quiet laugh.
+
+## Design and reuse a voice
+
+Try several seeds, save each take separately and let the user pick a voice. With a reference,
+omit `--voice-caption`. For a real person's recording, obtain consent first.
 
 ```sh
-git clone --depth 1 https://github.com/nyosegawa/irodori-cpu && cd irodori-cpu
-cmake -B build && cmake --build build -j
+irodori-cpu say irodori-tts-v5-pdd4 --voice none --seed 3 \
+  --voice-caption "落ち着いた低めの声。" --instructions "やさしく穏やかに。" \
+  --text "[calm, gentle]今日も一日、お疲れさまでした。ゆっくり休んでくださいね。" -o take-3.wav
+
+irodori-cpu voice --model irodori-tts-v5-pdd4 take-3.wav me.voice.gguf
+irodori-cpu say irodori-tts-v5-pdd4 --voice me.voice.gguf --codec-decoder w768-48k \
+  --text "<whisper>[gentle, breathy]おやすみ、また明日ね。</whisper>" -o line.wav
 ```
 
-CPUs without AVX-512 still run via plain fallback kernels, several times slower.
+`voice` accepts one or more WAVs totaling up to 120 s, at any rate or channel count. The default
+codec source is v5-MF. Specify an already downloaded model to reuse its encoder. Default
+loudness is −16 LUFS. Use `--lufs` or `--keep-loudness` for quiet references. The resulting
+voice file also works with speech.cpp's Irodori models.
 
-## Models and shared cache
+## HTTP, worker and continuation
 
-| Name                | Upstream (MIT)                    | Default steps | Voice caption        | File (`:q8_0` default / `:f16`) |
-| ------------------- | --------------------------------- | ------------- | -------------------- | ------------------------------- |
-| `irodori-tts-v5-mf` | `Aratako/Irodori-TTS-v5-Small-MF` | 4             | no (`unsupported`)   | 1.65 GB / 2.73 GB               |
-| `irodori-tts-v5`    | `Aratako/Irodori-TTS-v5-Small`    | 40 (guided)   | yes (`--voice none`) | 1.66 GB / 2.75 GB               |
-
-- Models are fetched on first use (or upfront via `irodori-cpu pull <name>`) and verified against
-  pinned revisions and SHA-256 digests.
-- Model files live in `speech.cpp`'s cache directory, so `irodori-cpu` and `speech.cpp` share the
-  same GGUF weights without downloading twice.
-- Voice files (`.voice.gguf`) are also shared across `irodori-cpu` and `speech.cpp` (headers match
-  byte-for-byte; latents match at 109–115 dB SNR against `speech voice --device cpu`).
-
-## Commands and options
+[HTTP](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/serve.md) listens on
+`127.0.0.1:8080` by default. Keep it local. Start this in one terminal.
 
 ```sh
-# 1. Fetch model (optional; say/worker/voice fetch on first use)
-irodori-cpu pull irodori-tts-v5-mf
-
-# 2. Lock a reference recording (WAVE, 16/24/32-bit int or 32-bit float, any rate/channels, up to 120 s total)
-irodori-cpu voice ref.wav me.voice.gguf              # optional: --lufs -16, --keep-loudness, --model
-
-# 3. Speak with a voice file (fast 4-step MeanFlow; use English v5 tags)
-irodori-cpu say irodori-tts-v5-mf --voice me.voice.gguf --precision int8 \
-  --instructions "明るく元気な話し方" \
-  --text "[cheerful, animated]明日の東京は晴れです。" -o out.wav
-
-# 4. Speak with a designed voice (v5-Small only; v5-Small-MF refuses --voice-caption)
-irodori-cpu say irodori-tts-v5 --voice none \
-  --voice-caption "落ち着いた低い男性の声" \
-  --instructions "ゆっくり話す" \
-  --text "[calm, measured narration]明日の東京は晴れです。" -o out.wav
-
-# 5. Persistent worker (JSON Lines on stdin/stdout, same protocol as `speech worker`)
-irodori-cpu worker irodori-tts-v5-mf --add-voice me=me.voice.gguf --threads 2 --precision int8
+irodori-cpu serve irodori-tts-v5-pdd4 --add-voice me=me.voice.gguf
 ```
 
-Key runtime flags for `say` and `worker`:
+From another terminal, check `GET /v1/models` for the model and registered voice. Request WAV
+explicitly because HTTP defaults to MP3.
 
-- **`--precision f32|bf16|int8`** (default `f32`): precision for DiT and codec matrix products.
-  Text/caption/speaker encoders and duration prediction stay `f32` in every mode so accuracy stays
-  close to upstream. `bf16` requires `AVX512_BF16`; `int8` requires `AVX512_VNNI`. `bf16`/`int8`
-  produce a different take than `f32` at the same seed, with comparable ASR CER and lower memory
-  (`2.4 GiB` peak in `int8` vs `3.1 GiB` in `f32`). If the CPU lacks those AVX-512 flags, omit
-  `--precision`.
-- **`--threads N`**: worker thread count (default: logical CPUs). Inside CPU-capped containers or
-  VMs (such as Muse's ~1.5-CPU cap on 4 vCPUs), fewer threads than logical CPUs run faster (for
-  example `--threads 2`).
-- **Request options**: identical names and ranges to `speech.cpp`'s Irodori-TTS v5 options (`seed`,
-  `steps`, `speed`, `seconds`, `duration_scale`, `instructions`, `keep_tail`, `tail_*`, plus
-  `voice_caption` and `cfg_*` / sampler options on `irodori-tts-v5` only). CLI flags set defaults
-  for every worker request.
-- **Unsupported vs `speech.cpp`**: `original_text` (continuation) is rejected with `unsupported`;
-  there is no HTTP server or audio streaming.
-- **Memory**: allow ~2.4–3.1 GiB RAM and run one `irodori-cpu` process at a time.
-- **Tags**: write v5 tags in English (`[soft breathy giggle]`, `[gentle]`, `<whisper>…</whisper>`),
-  even though one upstream README snippet shows `[笑い]` — Japanese `[...]` tags can be spoken or
-  garbled by Irodori-TTS v5.
+```sh
+curl -fsS http://127.0.0.1:8080/v1/models
+curl -fsS http://127.0.0.1:8080/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"input":"[gentle]おはよう。よく眠れた？","voice":"me","response_format":"wav"}' -o morning.wav
+```
 
-## Designing a voice and reading long text on CPU
+- HTTP accepts up to 4,096 input characters including tags and line breaks. Register a voice
+  for multiple sentences. It inserts 0.3 s between sentences and 0.7 s between paragraphs.
+- HTTP raw `pcm` defaults to **24 kHz**. Set `"sample_rate":48000` for 48 kHz and read
+  `X-Sample-Rate`. For SSE set `"stream_format":"sse"` and concatenate decoded
+  `speech.audio.delta` audio in order until `speech.audio.done`.
+- For a [JSON Lines worker](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/worker.md),
+  start `irodori-cpu worker irodori-tts-v5-pdd4 --add-voice me=me.voice.gguf`, wait for
+  `ready`, then write one JSON object per line. Use `text` here and `input` over HTTP.
 
-Because `irodori-tts-v5` is ~5–6× slower than `irodori-tts-v5-mf` on CPU and `v5-mf` rejects
-`voice_caption`, follow the **design-once, speak-with-MF** workflow:
+```text
+{"type":"synthesize","id":"1","text":"[calm, measured narration]今日は晴れです。","voice":"me","seed":1}
+```
 
-1. Generate ~5 candidate clips with `irodori-tts-v5 --voice none --voice-caption "..."` (or run
-   `skills/irodori-cpu/scripts/candidates.py` from a clone of `nyosegawa/irodori-cpu`).
-2. Let the user pick a candidate, then freeze it once with
-   `irodori-cpu voice candidate-3.wav my-voice.voice.gguf`.
-3. Synthesize all subsequent lines with `irodori-tts-v5-mf --voice my-voice.voice.gguf`.
+The worker streams base64 `chunk` records with signed 16-bit little-endian mono PCM at
+**48 kHz**. Collect chunks by id and sequence until `end` or `error`. With `--parallel N`,
+requests can finish out of order.
 
-For multi-sentence or book-length text (one `irodori-cpu` request makes up to 60 s and does not
-continue prior audio):
+To continue speech, supply both the preceding audio and its matching transcript.
 
-- Keep one `irodori-cpu worker` alive and send one sentence per JSON Line request:
-  ```json
-  {
-    "type": "synthesize",
-    "id": "1",
-    "text": "[calm, measured narration]こんにちは。",
-    "voice": "me",
-    "seed": 1
-  }
-  ```
-  The worker replies with base64 16-bit mono PCM `chunk` lines (48 kHz, 1 s per chunk) followed by
-  an `end` line with `seed`, `samples`, `stop`, and per-stage timings (`error` on bad options).
-- Or use the repository's `skills/irodori-cpu/scripts/read-aloud.py`: it loads the worker once,
-  splits at Japanese sentence endings (`。！？!?`) and falls back to commas on long sentences,
-  caches each piece in `OUT.wav.parts/` so an interrupted run resumes without redoing finished
-  lines, and splices with `--pause` (default `0.3 s`) and `--paragraph-pause` (`0.7 s`).
+| Interface | Previous audio                                                                                            | Transcript                      |
+| --------- | --------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `say`     | `--original-audio prev.wav`                                                                               | `--original-text "…"`           |
+| `serve`   | `original_audio` as base64 WAV                                                                            | `original_text`                 |
+| `worker`  | Send PCM `chunk` records for the same id starting at `seq: 0`, then include `sample_rate` on `synthesize` | `original_text` on `synthesize` |
 
-### Muse VM notes
+Trim the previous audio and transcript together so both parts fit the 60 s window. A continuation
+can add up to 59 s. For a multi-sentence HTTP request only the first sentence continues the
+supplied recording. Use the upstream [read-aloud helper](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/skills/irodori-cpu/scripts/read-aloud.py)
+for resumable long jobs. Keep the output and its parts directory together.
 
-- Store outputs and voice files under `/home/hatch/irodori/` (only `/home/hatch` persists across VM
-  replacements) and call `~/.local/bin/irodori-cpu` directly (it is often not on an agent's `PATH`).
-- Pass `--threads 2 --precision int8` on Muse (4 vCPUs capped near ~1.5 CPUs; yields ~1.1–1.3 RTFx
-  on AMD EPYC 9D25 VMs, or roughly half on other CPUs).
-- Run `read-aloud.py` in the foreground: background processes may be terminated when a turn ends;
-  re-running the same command resumes from `OUT.wav.parts/`.
+## CPU tuning and Muse
 
-## Measured speed and accuracy (upstream, 2026-12-11)
-
-GCP `c4d-highcpu-4` (AMD EPYC 9B45, 4 vCPU), 20 Japanese sentences (~150 s audio), RTFx (audio
-seconds per compute second; higher is faster), CER via `qwen3-asr-1.7b`:
-
-| Configuration                                      | `f32`         | `bf16`        | `int8`        |
-| -------------------------------------------------- | ------------- | ------------- | ------------- |
-| `irodori-tts-v5-mf`, 4 steps, 4 threads            | 2.18          | 3.02          | 4.03          |
-| `irodori-tts-v5`, 40 steps, 4 threads              | 0.340         | 0.543         | 0.750         |
-| `irodori-tts-v5`, 16 steps, 4 threads              | 0.728         | 1.124         | 1.549         |
-| `irodori-tts-v5-mf`, capped at 1.5 CPUs, 2 threads | 1.68          | 2.46          | 3.25          |
-| CER (`qwen3-asr-1.7b`), MF / v5-Small              | 1.74% / 1.00% | 1.82% / 1.08% | 1.16% / 0.91% |
-| Peak memory, MF                                    | 3.1 GiB       | 3.0 GiB       | 2.4 GiB       |
-
-Baseline on the same CPU with `speech.cpp` worker: `0.374` RTFx for `v5-Small-MF`, `0.094` RTFx for
-`v5-Small` (40 steps).
+- `--precision int8` is the default. Try `f32` for comparisons or `bf16` where supported.
+  Precision changes can produce different takes at the same seed. AVX2 works. AVX-512 VNNI,
+  ARM dot product and i8mm accelerate int8 on supported CPUs.
+- Threads default to physical cores capped by visible cgroup quotas, or performance cores on
+  macOS. For hidden limits such as 1.5 CPUs on a four-vCPU Muse VM, try `--threads 2`.
+- `--low-memory` reduces peak memory at the cost of speed. Keep `--parallel 1` for a single
+  interactive request. See [measured CPU results](benchmark.md) for batch throughput.
+- On Muse, save voices and outputs under `/home/hatch/` for persistence and run long jobs in
+  the foreground so they survive until the work completes.

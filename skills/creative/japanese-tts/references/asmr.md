@@ -1,9 +1,10 @@
 # Whispered ASMR production guide
 
-Practical workflow for multi-minute Japanese whispered ASMR on speech.cpp. Use
-**Drama-3-Japanese `Q4_K`** when GPU/unified memory allows (~21 GiB) for the most natural
-close-mic breath, sighs, and steady timbre across long tracks; fall back to **Irodori-TTS** when
-memory or the MIT licence constrains the run.
+Use this workflow to make an audio file. For live E-chan readings use its
+[asmr skill](https://github.com/shino369/echan/blob/main/skills/asmr/SKILL.md) instead.
+For file production, try **Drama-3-Japanese Q4_K** for breath and timbre if you have
+about 21 GiB for the model. For a smaller model with fast retakes use **Irodori v5 PDD4**.
+Use full RF v5 when you need adjustable tag strength.
 
 ## 1. Cast and lock a whisper voice
 
@@ -11,20 +12,19 @@ memory or the MIT licence constrains the run.
   using a whispered ASMR caption and a clean 6–12 s line whose exact words are unambiguous. Drama
   carries the close-mic breathiness and cadence directly from the reference clip, so casting from a
   normal speaking take makes later whisper lines harder to keep soft.
-- **Lock the chosen take into a voice file:**
+- **Lock the chosen voice.** Pick the command for the model. For Drama set `M` to the
+  Japanese GGUF path. Supply the exact speech, excluding captions, inline tags and sound effects.
+  For Irodori use audio alone.
 
   ```bash
-  speech voice "$M" pick.wav --transcript "<exact spoken words>" voice.voice.gguf
+  # Drama-3-Japanese
+  speech voice "$M" pick.wav --transcript "<exact spoken words>" drama.voice.gguf
+  # Irodori v5 PDD4
+  speech voice irodori-tts-v5-pdd4 pick.wav irodori.voice.gguf
   ```
 
-  - Put only the exact spoken words in `--transcript`—never include the leading `[caption]` or
-    inline `[...]` tags.
-  - On Windows PowerShell 5.1, passing Japanese `--transcript` strings directly on the command line
-    can mangle UTF-8; invoke `speech.exe` through a UTF-8 API such as Node's `execFileSync` (Win32
-    `CreateProcessW`) or a UTF-8 script wrapper.
-
-- **Drop the leading `[caption]` once the voice file is active.** Keep only short inline tags at
-  the start of each line to steer delivery.
+- With a reference, remove the Drama caption or Irodori `--voice-caption`. Keep the delivery
+  tags. On Windows PowerShell 5.1 use a UTF-8 process API for Japanese transcripts.
 
 ## 2. Write and chunk the script for whispers
 
@@ -39,9 +39,9 @@ memory or the MIT licence constrains the run.
   (`バグ`, `パソコン`).
 - **Avoid dense consonant clusters.** Phrases like `パソコンもスマホも置いて` slur more easily in
   breath-heavy whispers than simpler phrasing (`もうパソコンも閉じて`).
-- **For Irodori, avoid ultra-short lines.** Whispered lines around 10 characters or fewer can drift
+- **For Irodori v4.1 MF, check ultra-short lines.** Whispered lines around 10 characters or fewer can drift
   from the voice file or add a short hallucinated tail word; combine them to ~15+ characters.
-- **Repeat inline tags on every split line.** Each Drama request is independent, so inline tags
+- **Repeat the intended delivery on independent lines.** Each Drama request is independent, so inline tags
   like `[耳元で][囁き]` on sentence 1 do not carry over to sentence 2. Repeat the whisper tags on
   every split request to keep the soft close-mic delivery locked from start to finish.
 - **Vary inline tags across beats** so a multi-minute script breathes naturally instead of droning
@@ -56,6 +56,22 @@ memory or the MIT licence constrains the run.
 | Playful teasing, giggle | `[くすくす笑い][囁き]`      | `<whisper>[soft breathy giggle][playfully teasing]…</whisper>` | `👂🤭` / `😏`      |
 | Soft sigh or pause      | `[吐息]` / `[一呼吸おいて]` | `[breathy sigh]` / `[pause]`                                   | `😮‍💨` / `⏸️`        |
 | Sleepy wind-down        | `[眠そうに][囁き]`          | `<whisper>[sleepy, soft]…</whisper>`                           | `👂😪`             |
+
+### Worked examples for native engines
+
+These are alternative inputs for the same spoken words. Use one column for the whole track.
+Repeat the delivery after splitting an utterance. A breath or pause belongs at one point,
+so keep it with the intended words even when retrying only part of the sentence.
+
+| Intent                   | Irodori v5, including PDD                                                        | Drama-3-Japanese                                           |
+| ------------------------ | -------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Welcome                  | `<whisper>[gentle, intimate]おかえり、今日もお疲れさま。</whisper>`              | `[耳元で][囁き]おかえり、今日もお疲れさま。`               |
+| Breathing cue            | `<soft>[calm, breathy]一緒に、[soft inhale]<slow>ゆっくり吸って。</slow></soft>` | `[優しく]一緒に、[息を吸う音][ゆっくりと]ゆっくり吸って。` |
+| Pause before reassurance | `<whisper>[tender, breathy]大丈夫、[long pause]ここにいるよ。</whisper>`         | `[囁き]大丈夫、[少し間を置いて]ここにいるよ。`             |
+| Quiet laugh at the end   | `<soft>[playful, teasing]もう眠くなっちゃった？[soft breathy giggle]</soft>`     | `[からかうように]もう眠くなっちゃった？[くすくす笑い]`     |
+
+For a pause with a precise duration, split at that point and insert silence in the edit.
+Tags such as `[long pause]` give an approximate effect.
 
 ## 3. Generate, retry, and audit every segment
 
@@ -72,7 +88,7 @@ memory or the MIT licence constrains the run.
     per second**. On Irodori-TTS v5, also reject takes whose last complete 50 ms frame RMS is within
     **35 dB** of the loudest 50 ms frame (catches mid-word v5 cut endings that ASR fills in from
     context; do not apply to Drama).
-  - For batch ASR scoring, strip `[...]` tags and punctuation, fold katakana (`ァ–ヶ`) to hiragana,
+  - For batch ASR scoring, strip bracketed tags, scoped markup and punctuation, fold katakana (`ァ–ヶ`) to hiragana,
     and compute sequence-match coverage against the target line: `< 0.6` reliably catches cut-offs
     or dropped clauses, and `< 0.8` flags lines worth a closer check.
   - Retry failed lines with distinct seeds (e.g. `3, 5, 7, 11, 13, 17, 19`). If 4–5 seeds still cut
