@@ -89,14 +89,8 @@ curl -fsS http://127.0.0.1:8080/v1/audio/speech -H 'Content-Type: application/js
   start `irodori-cpu worker irodori-tts-v5-pdd4 --add-voice me=me.voice.gguf`, wait for
   `ready`, then write one JSON object per line. Use `text` here and `input` over HTTP.
 
-```jsonl
-{
-  "type": "synthesize",
-  "id": "1",
-  "text": "[calm, measured narration]今日は晴れです。",
-  "voice": "me",
-  "seed": 1
-}
+```text
+{"type":"synthesize","id":"1","text":"[calm, measured narration]今日は晴れです。","voice":"me","seed":1}
 ```
 
 The worker streams base64 `chunk` records with signed 16-bit little-endian mono PCM at
