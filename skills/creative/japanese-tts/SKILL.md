@@ -1,52 +1,41 @@
 ---
 name: japanese-tts
-description: Synthesize Japanese speech locally without Python on speech.cpp (Metal, Vulkan, CPU) or irodori-cpu (fast CPU-only Linux x86-64 / container / Muse runtime) with Aratako/Drama-3-Japanese ("drama3ja", most expressive for cute anime voices and whispered ASMR) or Aratako/Irodori-TTS v5 / v5-MF / v4.1 (fast, small, MIT). Covers choosing a runtime and model from benchmarks; safe setup with checksums; Drama captions and [囁き] tags; Irodori v5 voice_caption, instructions, English [tags], <whisper> scoped tags, and 60 s continuation; Irodori v4.1 emoji; shared .voice.gguf voice files; splitting long text; whispered ASMR tracks and cover videos; speech serve and worker JSON Lines; and fixing cut-off, mid-word v5 endings, spoken tags, or voice drift. Use for Japanese TTS, ASMR/whisper audio, anime/character voices, real-time replies, CPU-only or Muse TTS with irodori-cpu, comparing Drama or Irodori v4/v5, or troubleshooting cut-off or drifting output.
+description: Generate Japanese speech, character lines, whispered ASMR tracks and WAV files locally with speech.cpp or irodori-cpu. Use for Drama-3-Japanese, Irodori-TTS v5 (RF, MF, PDD4, PDD2) or v4.1, voice design and reference files, native tags, streaming, long-form narration and fixing cut-off or drifting audio. For live E-chan readings, use the asmr skill when available.
 ---
 
-# Japanese TTS locally (`speech.cpp` and `irodori-cpu`)
+# Japanese TTS locally
 
-Run **Drama-3-Japanese** and **Irodori-TTS** (v5, v5-MF, v4.1) on
-[speech.cpp](https://github.com/nyosegawa/speech.cpp) (Apple Metal, Vulkan, or CPU; one native
-binary with an OpenAI-style server). Use speech.cpp **0.16.0+** for `irodori-tts-v5-mf`, **0.15.0+**
-for `irodori-tts-v5` and `cohere-transcribe-2.0`, or **0.11.3+** for Drama and Irodori v4.1.
-
-On **Linux x86-64 machines without a GPU** (containers, cloud VMs, Muse), run Irodori-TTS v5 / v5-MF
-on [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) instead: it is ~5.8× faster than
-`speech.cpp` on CPU and shares the same GGUF models, `.voice.gguf` files, and JSON Lines `worker`
-protocol ([references/irodori-cpu.md](references/irodori-cpu.md)).
+For a **live E-chan performance**, follow the [asmr skill](https://github.com/shino369/echan/blob/main/skills/asmr/SKILL.md)
+when installed. Its `say --wait` controls playback, the bubble and the avatar. For a **WAV,
+batch of lines or local API**, use the native tools below. They work independently of E-chan.
 
 ## Choose a runtime and model
 
-GPU / Apple Silicon (`speech.cpp`; full tables, M4 Pro, M5, RTX 2080, RTX 5090, and CPU numbers in
-[references/benchmark.md](references/benchmark.md)):
+- [speech.cpp](https://github.com/nyosegawa/speech.cpp) runs on Metal, Vulkan or CPU. Use
+  **0.19.0+** for PDD, 0.16.0+ for v5-MF, 0.15.0+ for v5 RF and 0.11.3+ for v4.1 or Drama.
+  Prefer 0.18.2+ for v5 continuation fixes. Check `speech --version` and `speech info MODEL`.
+- [irodori-cpu 0.2.0](references/irodori-cpu.md) runs the four v5 models on Linux x86-64,
+  Linux arm64 and Apple silicon using just the CPU. It supports WAV, HTTP and JSON Lines.
+  Check `irodori-cpu options MODEL --json` before changing model options.
 
-| Model (`speech.cpp`)                      | Memory   | First audio       | RTFx (M4/M5)   | Notes & best use                                                                                                        |
-| ----------------------------------------- | -------- | ----------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `irodori-tts-v5-mf` (4 steps, MIT)        | ~1.7 GiB | 0.14 s (M5)       | 7.6–7.9 (M5)   | Fast MIT v5 with English `[tags]`, `<whisper>`, 60 s continuation; no `voice_caption` (0.16.0+)                         |
-| `irodori-tts-v5` (40 / 16 steps, MIT)     | ~1.8 GiB | 2.0 / 0.86 s (M4) | 2.2 / 4.2 (M4) | Full v5: separate `voice_caption` & `instructions`, CFG tuning, 60 s continuation (0.15.0+; RTX 5090: 10.5 / 23.0 RTFx) |
-| `irodori-tts-mf` (v4.1, 4 steps, MIT)     | 2.0 GB   | 0.14–0.20 s (M4)  | 9.2–10 (M4)    | Fastest v4.1, emoji control, 0/80 cut endings                                                                           |
-| `irodori-tts` (v4.1 RF, 16–40 steps, MIT) | 2.0 GB   | 0.72–2.0 s (M4)   | 2.1–4.6 (M4)   | Accurate v4.1 reading, emoji control                                                                                    |
-| Drama-3-Japanese `Q4_K` (Fish Audio)      | 21.1 GiB | 0.35–0.55 s (M4)  | 1.1–1.25 (M4)  | Most expressive: close-mic whisper, breath, emotion (RTX 5090: 3.0–3.6 RTFx)                                            |
-| Drama-3-Japanese `small-IQ3_XXS`          | 9.5 GiB  | 0.32–0.50 s (M4)  | 0.96–1.25 (M4) | Drama on 12–16 GB GPUs / 16–24 GB Macs (needs patched v0.11.4 build)                                                    |
+| Need                                             | Model                             | What to set                                                                            |
+| ------------------------------------------------ | --------------------------------- | -------------------------------------------------------------------------------------- |
+| Fast expressive reading, including voice design  | `irodori-tts-v5-pdd4`             | Fixed 4 steps. Try `--codec-decoder w768-48k` for speed.                               |
+| Short, latency-sensitive lines                   | `irodori-tts-v5-pdd2`             | Fixed 2 steps. Long continuations can slur.                                            |
+| Fine control over guidance or long continuations | `irodori-tts-v5`                  | 40 steps by default. Try `--steps 16` for drafts.                                      |
+| Fast v5 with a reference or random voice         | `irodori-tts-v5-mf`               | 4 steps by default. Omit `--voice-caption`.                                            |
+| Emoji control on speech.cpp                      | `irodori-tts-mf` or `irodori-tts` | v4.1 MF or RF. Use one sentence per request.                                           |
+| Japanese acting and close-mic whispers           | Drama-3-Japanese Q4_K GGUF        | Use the [local file path](references/drama3ja.md) with speech.cpp. Allow about 21 GiB. |
 
-CPU-only Linux x86-64 / Muse (`irodori-cpu`, 4-vCPU AMD EPYC 9B45):
+The v5 Q8_0 files are 1.65–1.76 GB each. See [benchmarks](references/benchmark.md) for
+memory, first audio, character error rates and throughput. RTFx measures audio seconds per
+compute second. A value above 1 leaves room for playback, but a long first sentence can still
+delay the first sound. Audition the intended voice and style before committing to a model.
 
-- `irodori-tts-v5-mf`: **2.18 RTFx** (`f32`), **3.02** (`bf16`), **4.03** (`int8`, 2.4 GiB peak);
-  capped at 1.5 CPUs (`--threads 2`): **1.68–3.25 RTFx** (~1.1–1.3 RTFx on Muse).
-- `irodori-tts-v5`: **0.34–0.75 RTFx** (40 steps) or **0.73–1.55** (16 steps) — use once to design a
-  voice, lock it to `.voice.gguf`, then speak with `v5-mf`.
-
-RTFx is audio seconds per compute second (above 1 streams without gaps). For cute anime and
-whispered ASMR when ~22 GB GPU/unified memory is available, Drama-3-Japanese `Q4_K` remains the
-most expressive. Pick **Irodori-TTS v5 / v5-MF** when small footprint (~1.7–1.8 GiB), MIT licence,
-60 s continuation, or CPU-only execution (`irodori-cpu`) matters. Drama streams frame by frame;
-Irodori generates each sentence (or v5 pass) whole, then streams windows.
-
-Licences: [Drama-3-Japanese](https://huggingface.co/Aratako/Drama-3-Japanese/blob/main/LICENSE),
-[Irodori-TTS v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) /
-[v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) /
-[v4.1-Small](https://huggingface.co/Aratako/Irodori-TTS-v4.1-Small) (MIT; v4-Large uses Gemma
-terms), [irodori-cpu](https://github.com/nyosegawa/irodori-cpu/blob/main/LICENSE) (Apache-2.0).
+Irodori v5 Small, MF, [PDD4](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step),
+[PDD2](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step) and v4.1 Small use MIT
+terms. v4 Large uses Gemma terms. Check the [Fish Audio Community License](https://huggingface.co/Aratako/Drama-3-Japanese/blob/main/LICENSE)
+for Drama-3-Japanese.
 
 ## Install
 
@@ -77,11 +66,11 @@ If a workspace policy blocks `Invoke-WebRequest` or `powershell`, fetch
 `speech-<version>-windows-x64-vulkan.zip` and `SHA256SUMS` from GitHub Releases with `curl.exe`,
 verify the SHA-256, and unpack into `%LOCALAPPDATA%\Programs\speech.cpp\<version>\`.
 
-Below, `speech` is the installed binary (`speech update` upgrades an existing install). Irodori
-models fetch by name on first use into the speech.cpp cache. Drama needs a manual download:
+Below, `speech` means the installed executable. If it is outside PATH, use `~/.local/bin/speech`
+or `& $speech` in PowerShell. Irodori models download by name on first use. For the Japanese Drama fine-tune follow
 [references/drama3ja.md](references/drama3ja.md).
 
-### `irodori-cpu` (GPU-less Linux x86-64 / containers / Muse)
+### `irodori-cpu` (Linux or Apple silicon)
 
 ```sh
 f=$(mktemp) && curl -fsSL -o "$f" https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.sh
@@ -90,21 +79,27 @@ sh "$f" --no-modify-path
 ~/.local/bin/irodori-cpu --help
 ```
 
-Requires Linux x86-64 with glibc 2.34+ (or build from source on POSIX with CMake + C++17). Full
-commands, precision flags (`--precision int8`), worker protocol, and Muse workflow:
-[references/irodori-cpu.md](references/irodori-cpu.md).
+These examples target irodori-cpu 0.2.0 on Linux x86-64 or arm64 with glibc 2.34+, or macOS 11+ on Apple silicon.
+See [CPU setup, options and examples](references/irodori-cpu.md).
 
 ## Speak once
 
+Choose one example. Run it in the output directory and choose a fresh output name for each take.
+
 ```bash
+# Fast v5 with a designed voice (speech.cpp 0.19.0+)
+speech tts irodori-tts-v5-pdd4 --voice none --seed 1 -o whisper.wav \
+  --voice-caption "落ち着いた大人の女性の声。" --codec-decoder w768-48k \
+  "<whisper>[gentle, breathy]ねえ、[soft inhale]<slow>目を閉じて。</slow></whisper>"
+
 # Irodori v5 (speech.cpp 0.15.0+): separate voice_caption & instructions, English [tags] and <whisper>
 speech tts irodori-tts-v5 --voice none --seed 1 -o out.wav \
   --voice-caption "若い女の子の、甘くてかわいいアニメ声。" \
   --instructions "近い距離感で、やわらかく話している。" \
   "<whisper>[gentle, breathy]ねえ…耳、こっちに貸して。</whisper>"
 
-# Irodori v5-MF on CPU-only Linux (irodori-cpu): requires a voice file or --voice none (no --voice-caption)
-irodori-cpu say irodori-tts-v5-mf --voice echan-irodori.voice.gguf --precision int8 --seed 1 \
+# CPU-only v5-MF with a random voice. Use a voice file below for a recurring speaker.
+irodori-cpu say irodori-tts-v5-mf --voice none --precision int8 --seed 1 \
   --instructions "明るく親しげな話し方" \
   --text "[cheerful, animated]おはよう！今日もよろしくね。" -o out.wav
 
@@ -117,16 +112,20 @@ speech tts "$M" --voice none --seed 1 -o out.wav \
   "[若い女の子の、甘くてかわいいアニメ声。近い距離感で、やわらかく話している。][耳元で][囁き]ねえ、耳、こっちに貸して。"
 ```
 
-- **Style controls differ by model family:**
-  - **Irodori v5 / v5-MF**: lower-case **English** `[...]` tags (`[gentle]`, `[soft breathy giggle]`,
-    `[pause]`) and 7 scoped tags (`<whisper>`, `<soft>`, `<slow>`, `<fast>`, `<forceful>`,
-    `<emphasis>`, `<stress>`). v5 **ignores v4.1 emoji** and **reads Japanese `[tags]` aloud**.
-    Text without tags tends to sound flat; include at least one tag at the start. Details:
-    [references/irodori.md](references/irodori.md).
-  - **Irodori v4.1**: 56 allowed emoji (`👂`, `🫶`, `🤭`, …); see
-    [references/irodori.md](references/irodori.md#irodori-tts-v4--v41-emoji-control).
-  - **Drama-3-Japanese**: Japanese bracketed tags in
-    [references/drama3ja-tags.md](references/drama3ja-tags.md); unknown tags may be read aloud.
+### Choose tags for the actual input
+
+| Where you send the line                      | Whisper example                                                                    |
+| -------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Raw Irodori v5, including MF and PDD         | `<whisper>[gentle, breathy]ねえ、[soft inhale]<slow>目を閉じて。</slow></whisper>` |
+| E-chan `say` with v5 and its default tag map | `[囁き][gentle, breathy]ねえ、[soft inhale]<slow>目を閉じて。</slow>`              |
+| Raw Drama-3-Japanese                         | `[耳元で][囁き]ねえ、[息を吸う音][ゆっくりと]目を閉じて。`                         |
+| Raw Irodori v4.1                             | `👂ねえ、目を閉じて。`                                                             |
+
+E-chan converts the leading `[囁き]` in row 2 into the paired scope in row 1. Raw v5 may read
+Japanese brackets aloud. Give it lowercase English delivery tags like `[gentle, breathy]` and
+place sounds exactly once where they belong. See [v5 scopes and v4.1 emoji](references/irodori.md),
+[Drama tags by effect](references/drama3ja-tags.md) and [worked ASMR lines](references/asmr.md).
+
 - `--seed` repeats a take on the same device and precision. Keep text quoted; text starting with `-`
   goes after `--`.
 - Write English loanwords and numbers the way they should sound (カナ, 漢数字) when pronunciation
@@ -134,23 +133,27 @@ speech tts "$M" --voice none --seed 1 -o out.wav \
 
 ## Fix one voice (voice file)
 
-With `--voice none`, the voice changes per seed and request. For a consistent character, generate
-candidates (seeds 1–6), let the user pick one, and freeze it into a voice file:
+With `--voice none`, the voice can change between seeds and independent requests. For a recurring
+character, generate candidates with seeds 1–6 and let the user pick one. Replace `take-4.wav`
+with the selected recording and use the commands for your engine.
 
 ```bash
-speech voice irodori-tts-v5-mf take-4.wav echan-irodori.voice.gguf                    # Irodori (v4.1 & v5 share codec)
-irodori-cpu voice take-4.wav echan-irodori.voice.gguf                                 # identical .voice.gguf on CPU-only Linux
-speech voice "$M" take-4.wav --transcript "<exact spoken words>" echan.voice.gguf     # Drama: requires exact transcript
-speech tts irodori-tts-v5-mf --add-voice echan=echan-irodori.voice.gguf --voice echan -o line.wav "[gentle]今日もがんばったね。"
+# Irodori on speech.cpp. Reuse the same model as in the PDD4 example.
+speech voice irodori-tts-v5-pdd4 take-4.wav echan-irodori.voice.gguf
+speech tts irodori-tts-v5-pdd4 --add-voice echan=echan-irodori.voice.gguf --voice echan \
+  -o line.wav "[gentle]今日もがんばったね。"
+
+# Alternatively, make an Irodori voice file on CPU.
+irodori-cpu voice take-4.wav me.voice.gguf
+
+# Drama needs the words spoken in the chosen take.
+speech voice "$M" take-4.wav --transcript "<exact spoken words>" echan.voice.gguf
 ```
 
-- **Shared codec**: one Irodori `.voice.gguf` works across **v4.1, v5, v5-MF, and `irodori-cpu`**
-  (copy it across machines). A Drama `.voice.gguf` works with every Drama file sharing its codec
-  hash.
-- **Drop the voice caption once a voice file is active**: Irodori v5 rejects `--voice-caption` when
-  a voice file is set (`invalid_argument`), while `--instructions` still steers speaking style over
-  the voice file. On `irodori-tts-v5-mf`, design a voice once with `irodori-tts-v5 --voice none
---voice-caption "..."`, freeze it to `.voice.gguf`, then speak fast with `v5-mf`.
+- A reference-based Irodori voice file works across v4.1 and all v5 variants. Both runtimes
+  can use it with v5. Drama voice files need a matching Drama codec.
+- Omit `--voice-caption` with a reference. Use `--instructions` to steer Irodori's delivery.
+  For v5-MF, design a voice with v5 RF or PDD first, then reuse the voice file on v5-MF.
 - **Drama needs exact reference words**: split a recording at pauses
   (`ffmpeg -i in.wav -af silencedetect=noise=-35dB:d=0.35 -f null -`), transcribe parts with
   `speech asr qwen3-asr-1.7b`, and keep a clean 10–15 s span. On Windows PowerShell 5.1, invoke
@@ -163,20 +166,20 @@ speech tts irodori-tts-v5-mf --add-voice echan=echan-irodori.voice.gguf --voice 
 - **Drama**: send one sentence per request (cut at `。！？`, then `、` past ~80 chars; sentences
   with 3+ commas can still cut off on every seed until split into 1–2 clause requests), reusing the
   same voice file.
-- **Irodori v5 (`speech.cpp`)**: handles up to **60 s** and **1024 tokens** per pass. A paragraph
-  speaks sentence 1 first, then continues up to 59 s. Close `<whisper>…</whisper>` at each sentence
-  end when streaming so first audio does not wait for multiple sentences. For separate requests that
+- **Irodori v5 (`speech.cpp`)** allows 60 s per pass and 1,024 tokens including previous text.
+  Close `<whisper>…</whisper>` at each sentence end so streaming can begin after the first
+  sentence. Later pieces automatically continue it. For separate requests that
   continue prior speech, pass `--original-audio prev.wav --original-text "<exact prev text>"`
   (server: `original_audio` base64 WAV + `original_text`).
-- **Irodori v5 (`irodori-cpu`)**: no continuation or streaming; up to 60 s per request. For long
-  texts, feed one sentence at a time to `irodori-cpu worker` or use the repo's resumable
-  `read-aloud.py` ([references/irodori-cpu.md](references/irodori-cpu.md)).
+- **Irodori v5 (`irodori-cpu` 0.2.0)** supports the same continuation flags on `say`.
+  Keep the audio excerpt and transcript aligned. For long scripts, use a fixed voice and the
+  [worker or server](references/irodori-cpu.md). PDD4 and RF handle long continuations better than PDD2.
 - **Irodori v4.1**: max 30 s / 256 tokens per request; `irodori-tts-mf` can slur past ~18 s
   (~100 chars) of one sentence. Very short whispered lines (~10 chars) can drift or append a short
   hallucinated word — combine to ~15+ chars or verify with ASR.
 - **Automated take QA**:
   - Reject and retry up to twice with another seed when duration `< 0.3 s` or rate exceeds ~8–9
-    weighted chars/s (complete takes run ~2–5; whispers ~1.5–4).
+    weighted chars/s after removing tags and punctuation (complete takes run ~2–5; whispers ~1.5–4).
   - **Irodori v5 cut-ending check**: v5 occasionally stops mid-word (18 of 120 takes vs 0 of 80 on
     v4.1), and ASR often hallucinates the missing tail. Flag and retry any Irodori take whose last
     complete 50 ms frame RMS is within **35 dB** of its loudest 50 ms frame (do not apply to Drama,
@@ -190,11 +193,10 @@ speech tts irodori-tts-v5-mf --add-voice echan=echan-irodori.voice.gguf --voice 
 Full workflow (whisper casting, script rules, per-line QA, native-rate splicing, and cover video
 visualizer): [references/asmr.md](references/asmr.md). Key rules:
 
-- Cast the reference voice **in whisper mode** (6–12 s, unambiguous words) so the voice file carries
-  close-mic breathiness; drop the voice caption and repeat delivery tags on every split line
-  (Drama: `[耳元で][囁き]`, `[優しく][囁き]`, `[くすくす笑い][囁き]`, `[吐息]`; Irodori v5:
-  `<whisper>[gentle, breathy]…</whisper>`, `[soft breathy giggle]`, `[breathy sigh]`, closed per
-  sentence).
+- Cast a **whispered reference** (6–12 s of unambiguous words). With that voice file,
+  drop the caption and repeat the delivery on each independent line. Use `[耳元で][囁き]`
+  for Drama or `<whisper>[gentle, breathy]…</whisper>` for v5. Add `[吐息]` or
+  `[soft breathy giggle]` only where that engine should produce the sound.
 - Spell ambiguous kanji in hiragana (`労って` → `ねぎらって`) and split sentences with 3+ commas if
   seeds cut off at the same clause.
 - Keep `speech serve --add-voice` warm, save each accepted line as its own WAV, audit by ear, then
@@ -204,28 +206,30 @@ visualizer): [references/asmr.md](references/asmr.md). Key rules:
 ## Serve, worker, and stream
 
 ```bash
-speech serve irodori-tts-v5-mf --port 8199 --add-voice echan=echan-irodori.voice.gguf
-curl -fsSN http://127.0.0.1:8199/v1/audio/speech -H 'Content-Type: application/json' \
-  -d '{"input":"<whisper>[gentle]ねえ、少しだけ休憩しよ？</whisper>","voice":"echan","response_format":"pcm"}' |
-  ffplay -loglevel error -nodisp -autoexit -f s16le -ar 48000 -ac 1 -i -
+speech serve irodori-tts-v5-pdd4 --port 8200 --add-voice echan=echan-irodori.voice.gguf
 ```
 
-- Poll `GET http://127.0.0.1:8199/v1/models` until HTTP 200 before sending requests (~1 s Irodori,
-  ~6–12 s Drama).
-- Sample rate is in `X-Sample-Rate`: `48000` for Irodori, `44100` for Drama. `wav` responses also
-  carry `X-Speech-Stop` (`complete`, `max_seconds`, `model_limit`).
-- Request fields: `input`, `voice` (`none` or an added voice), `model` (optional),
-  `response_format` (`wav` default or `pcm`), `stream_format` (`sse` with `pcm`), `instructions`
-  (Irodori), `voice_caption` (`irodori-tts-v5` with `voice: "none"`), `original_audio` (base64 WAV)
-  - `original_text` (Irodori v5 continuation), and model options by name (`seed`, `steps`,
-    `cfg_scale_tag`, `temperature`, …; `speech info <model>` lists them). Unknown fields return 400.
-- On Windows PowerShell 5.1, write JSON as UTF-8 without BOM and pass
-  `curl.exe --data-binary @req.json`.
-- For program-driven CPU-only synthesis on Linux, use `irodori-cpu worker` (JSON Lines on
-  stdin/stdout, identical protocol to `speech worker`, minus `original_text`).
-- One request at a time per model. `speech serve` binds `127.0.0.1` with no auth or TLS: never pass
-  a non-loopback `--host` or `--cors-origin '*'`; forward with `ssh -L 8199:127.0.0.1:8199 host`.
-- Raw PCM to WAV: `ffmpeg -f s16le -ar <rate> -ac 1 -i in.pcm out.wav`.
+Use an unused loopback port. E-chan often uses 8199. From a second terminal wait for HTTP 200
+from `GET http://127.0.0.1:8200/v1/models`, then stream PCM or request a WAV.
+
+```bash
+curl -fsSN http://127.0.0.1:8200/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"input":"<whisper>[gentle]ねえ、少し休もう。</whisper>","voice":"echan","codec_decoder":"w768-48k","response_format":"pcm"}' |
+  ffplay -loglevel error -nodisp -autoexit -f s16le -ar 48000 -ch_layout mono -i -
+```
+
+- `speech serve` requires `input` and `voice`. WAV is the default. PCM uses the model's native
+  sample rate (48 kHz Irodori, 44.1 kHz Drama). Check `X-Sample-Rate`. Only WAV has
+  `X-Speech-Stop` in its headers. For SSE use `stream_format: "sse"` with PCM.
+- Send model options in snake_case. Pair `original_audio` (base64 WAV) with `original_text`
+  for v5 continuation. Use `codec_decoder` only with PDD. Remove unsupported fields on HTTP 400.
+- [`irodori-cpu serve`](references/irodori-cpu.md) defaults to MP3. For raw PCM include
+  `"response_format":"pcm","sample_rate":48000` or play its default PCM at **24 kHz**.
+- On Windows PowerShell 5.1 write UTF-8 JSON without a BOM and pass
+  `curl.exe --data-binary "@req.json"`. Keep both servers on loopback. For remote access
+  forward the chosen port with SSH.
+- For batch jobs, both runtimes offer a persistent JSON Lines worker. See the
+  [CPU worker example](references/irodori-cpu.md) and [speech.cpp protocol](https://github.com/nyosegawa/speech.cpp/blob/v0.20.0/docs/worker.md).
 
 ## Pitfalls
 
@@ -236,7 +240,7 @@ curl -fsSN http://127.0.0.1:8199/v1/audio/speech -H 'Content-Type: application/j
 | `invalid_argument (voice_caption)` with a voice file     | Omit `voice_caption` whenever a voice file is set; use `instructions` for style.                                                                                                                      |
 | Irodori v5 cuts off mid-word while ASR still passes      | Add the 50 ms `-35 dB` tail-energy check (Irodori only) and retry another seed; v5 also runs ~3–4 dB quieter than Drama with a ~−50 dB silence floor.                                                 |
 | Irodori v5 slow first audio with `<whisper>`             | Close `</whisper>` at each sentence end; a scoped tag spanning multiple sentences blocks first-sentence streaming.                                                                                    |
-| Very slow on a GPU-less Linux machine / container / Muse | Switch from `speech.cpp` CPU to `irodori-cpu` (`--precision int8` on AVX-512 VNNI, fewer `--threads` than vCPUs under CPU caps; [references/irodori-cpu.md](references/irodori-cpu.md)).              |
+| Very slow on a GPU-less Linux machine / container / Muse | Try [irodori-cpu 0.2.0](references/irodori-cpu.md) with its default int8 precision. Check thread limits in a VM.                                                                                      |
 | `not finite` logits (Drama)                              | Update to speech.cpp 0.11.3+. Use official Vulkan, Metal, or CPU builds (not self-built CUDA). Still failing on Vulkan: `GGML_VK_DISABLE_F16=1 GGML_VK_DISABLE_COOPMAT=1 GGML_VK_DISABLE_COOPMAT2=1`. |
 | Irodori: last sentence sounds like another voice         | With `--voice none`, separate requests draw new voices. Always use a voice file (or v5 continuation) for multi-sentence text.                                                                         |
 | Text missing, silence, stops early                       | Shorter requests; retry with another seed; if 4–5 seeds cut off at the same comma, split into 1–2 clause requests ([references/asmr.md](references/asmr.md)); verify with ASR and by ear.             |

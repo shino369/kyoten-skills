@@ -5,7 +5,7 @@ A 35B mixture-of-experts model (3B active per token), a Japanese fine-tune of Fi
 GGUF builds from
 [StudioYebisu-ship-it/Drama-3-Japanese-speech-cpp-gguf](https://huggingface.co/StudioYebisu-ship-it/Drama-3-Japanese-speech-cpp-gguf).
 Output: 16-bit mono, 44.1 kHz. The StudioYebisu card's "s2-pro" and "non-commercial only" lines
-contradict upstream; trust upstream.
+contradict upstream. Check the [model license](https://huggingface.co/Aratako/Drama-3-Japanese/blob/main/LICENSE) before distribution.
 
 ## Download
 
@@ -27,12 +27,16 @@ about 27 GiB.
 
 ## Text
 
+Set `M` to the path of the downloaded Japanese GGUF. The built-in `drama-3` name selects the Fish Audio base model.
+
 - Caption: a bracketed Japanese description at the very start, with `--voice none`. A caption of
   many traits may come out differently per seed.
 - Inline tags in brackets steer delivery from where they stand; use only
   [drama3ja-tags.md](drama3ja-tags.md). Voice changes (whisper, laugh) take effect readily; large
   emotion shifts follow the words more than the tag.
-- `<|speaker:0|>` … `<|speaker:15|>` switch speakers in one text (scenes).
+- Treat this checkpoint as **single-speaker Japanese**. The general `drama-3` runtime also
+  supports speaker switches, but the [Japanese model card](https://huggingface.co/Aratako/Drama-3-Japanese)
+  describes single-speaker training. For dialogue, render each speaker separately.
 - Options: `seed`, `temperature` (1), `top_p` (0.9), `top_k` (30), `max_seconds` (47.6 per chunk;
   CLI exit code 3 when hit). `instructions`, `speed`, `seconds`, and `repetition_penalty` are
   refused.
@@ -42,8 +46,9 @@ about 27 GiB.
 `speech voice "$M" take.wav --transcript "<exact words>" name.voice.gguf`. The transcript must be
 the words spoken, without caption or tags. On Windows PowerShell 5.1, invoke `speech.exe` through
 a UTF-8 process API (such as Node's `execFileSync`) so Japanese `--transcript` strings are not
-mangled. Several recordings or speakers: repeat `--transcript` and give `--speaker`. The first
-request in a voice processes its recordings (about 1–1.6 s to first audio), later ones reuse them
+mangled. For this checkpoint use up to three clips of the same speaker, with a matching
+`--transcript` for each. The first request in a voice processes its recordings (about 1–1.6 s
+to first audio). Later requests reuse them
 (about 0.3 s on M4 Pro, 0.09–0.21 s on RTX 5090); keep references short (6–15 s). For casting,
 chunking, and auditing multi-line whispered ASMR tracks, see [asmr.md](asmr.md).
 

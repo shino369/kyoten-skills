@@ -66,22 +66,27 @@ two of them with four other seeds each gave 7 complete takes of 8.
 
 ## speech.cpp's published numbers
 
-From speech.cpp's model pages (20 Japanese sentences, one reference voice, one request at a
-time; CER by Qwen3-ASR 1.7B):
+The [speech.cpp 0.20.0 benchmark](https://github.com/nyosegawa/speech.cpp/blob/v0.20.0/README.md#accuracy-and-speed)
+uses 20 Japanese sentences and one request at a time. Each pair is **Apple M5 Metal / RTX 2080
+Vulkan**. RTFx measures audio seconds per compute second. Lower character error rate (CER)
+means fewer transcription errors with Qwen3-ASR 1.7B. This metric cannot rank breath or acting.
 
-| Model                         | Device                      | First audio p50 | RTFx | CER  |
-| ----------------------------- | --------------------------- | --------------- | ---- | ---- |
-| `irodori-tts-v5-mf` Q8_0      | Apple M5, Metal             | 0.139 s         | 7.6  | 3.2% |
-| `irodori-tts-v5-mf` Q8_0      | RTX 2080, Vulkan            | 0.125 s         | 12   | 4.8% |
-| `irodori-tts-v5` Q8_0, 40 st. | Apple M5, Metal             | 1.22 s          | 2.5  | 3.0% |
-| `irodori-tts-v5` Q8_0, 40 st. | RTX 2080, Vulkan            | 1.08 s          | 3.3  | 3.0% |
-| `irodori-tts-mf` F16          | Apple M5, Metal             | 0.16 s          | 9.0  | 6.1% |
-| `irodori-tts-mf` F16          | RTX 2080, Vulkan            | 0.12 s          | 18   | 6.4% |
-| `irodori-tts`, 16 steps       | Apple M5, Metal             | 0.75 s          | 4.9  | 3.2% |
-| `irodori-tts-large`, 16 steps | Apple M5, Metal             | 2.11 s          | 1.7  | 5.6% |
-| `drama-3` (base) `Q4_K`       | Apple M5 32 GB, Metal       | 0.28 s          | 1.1  | 1.8% |
-| `drama-3` (base) `Q4_K`       | RTX 5090, Vulkan            | 0.14 s          | 2.6  | 1.2% |
-| `drama-3` (base) `Q4_K`       | RTX 2080 8 GB + CPU experts | 0.57 s          | 0.55 | 2.3% |
+| Model                                | First audio p50 (s) | RTFx       | CER         |
+| ------------------------------------ | ------------------- | ---------- | ----------- |
+| `irodori-tts-v5-pdd4` Q8_0, original | 0.122 / 0.120       | 8.9 / 15   | 1.3% / 1.2% |
+| `irodori-tts-v5-pdd4` Q8_0, w384-48k | 0.083 / 0.101       | 22 / 28    | 2.0% / 1.0% |
+| `irodori-tts-v5-pdd2` Q8_0, original | 0.092 / 0.082       | 9.5 / 18   | 1.6% / 2.0% |
+| `irodori-tts-v5-mf` Q8_0             | 0.139 / 0.125       | 7.6 / 12   | 2.9% / 3.7% |
+| `irodori-tts-v5` Q8_0, 40 steps      | 1.22 / 1.08         | 2.5 / 3.3  | 2.2% / 2.2% |
+| `irodori-tts-mf` F16                 | 0.16 / 0.12         | 9.0 / 18   | 6.1% / 6.4% |
+| `irodori-tts` F16, 16 steps          | 0.75 / 0.52         | 4.9 / 8.5  | 3.2% / 3.2% |
+| `irodori-tts-large` Q8_0, 16 steps   | 2.2 / 1.25          | 1.7 / 3.3  | 5.4% / 5.5% |
+| Fish Audio `drama-3` base Q4_K       | 0.28 / 0.57         | 1.1 / 0.55 | 1.8% / 2.3% |
+
+Both PDD models use about 1.78 GiB on M5 or 1.98 GiB on RTX 2080 at Q8_0. PDD4 with
+`w768-48k` reached 16 / 23 RTFx in the [decoder comparison](https://github.com/nyosegawa/speech.cpp/blob/v0.20.0/docs/models/irodori-tts.md#decoders).
+See [Irodori model choice](irodori.md) for PDD2's much higher CER on long continuations.
+For the Japanese Drama fine-tune, use the separate local results above.
 
 Quantization note from speech.cpp's model page: `irodori-tts-v5` and `irodori-tts-v5-mf` default to
 `Q8_0` (~1.66 GB, ~1.7 GiB M5 / ~1.9 GiB RTX 2080 VRAM, matching `F16` CER in two-thirds the
@@ -116,23 +121,24 @@ seeds:
   - Combining ASR with the 50 ms `-35 dB` tail-energy check (`tailSounding`, Irodori only) catches
     the remaining cut endings.
 
-## CPU-only (`irodori-cpu` vs `speech.cpp`, 2026-12-11)
+## CPU-only (irodori-cpu 0.2.0)
 
-Upstream measurement on GCP `c4d-highcpu-4` (AMD EPYC 9B45, 4 vCPU, Linux x64), 20 Japanese
-sentences (~150 s audio), RTFx (higher is faster), CER via `qwen3-asr-1.7b`:
+[Upstream results, 2026-12-17](https://github.com/nyosegawa/irodori-cpu/tree/v0.2.0)
+on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPUs), 20 Japanese sentences, about 150 s
+of audio, int8 precision. CER uses Qwen3-ASR 1.7B.
 
-| Runtime & model                              | `f32`         | `bf16` (AVX512_BF16) | `int8` (AVX512_VNNI) |
-| -------------------------------------------- | ------------- | -------------------- | -------------------- |
-| `irodori-cpu` `irodori-tts-v5-mf`, 4 threads | 2.18          | 3.02                 | 4.03                 |
-| `irodori-cpu` `irodori-tts-v5` 40 st., 4 thr | 0.340         | 0.543                | 0.750                |
-| `irodori-cpu` `irodori-tts-v5` 16 st., 4 thr | 0.728         | 1.124                | 1.549                |
-| `irodori-cpu` `v5-mf`, 1.5-CPU cap, 2 thr    | 1.68          | 2.46                 | 3.25                 |
-| `speech.cpp` CPU worker `v5-mf` / `v5` 40 st | 0.374 / 0.094 | —                    | —                    |
-| `irodori-cpu` CER (`v5-mf` / `v5`)           | 1.74% / 1.00% | 1.82% / 1.08%        | 1.16% / 0.91%        |
-| `irodori-cpu` peak memory (`v5-mf`)          | 3.1 GiB       | 3.0 GiB              | 2.4 GiB              |
+| Model          | RTFx, 4 threads | RTFx, 1.5 CPU cap and 2 threads | CER   |
+| -------------- | --------------- | ------------------------------- | ----- |
+| v5-MF          | 11.9            | 8.43                            | 1.16% |
+| PDD4, original | 11.9            | 8.44                            | 1.91% |
+| PDD4, w768-48k | 17.8            | 12.9                            | 2.07% |
+| PDD4, w384-48k | 20.8            | 15.1                            | 1.99% |
+| PDD2, original | 15.2            | 10.7                            | 1.41% |
 
-On Muse VMs (4 vCPUs capped near ~1.5 CPUs, AMD EPYC 9D25), `irodori-cpu` with `irodori-tts-v5-mf`
-and `--threads 2 --precision int8` measured ~1.1–1.3 RTFx (roughly half on VMs with other CPUs).
+At four threads RF v5 achieved 1.35 RTFx at 40 steps or 3.08 at 16 steps. MF peaked at
+0.9 GiB in int8, 1.6 GiB in bf16 and 1.7 GiB in f32. CPU features and quotas matter.
+For example, upstream measured roughly 3.4 RTFx on a Muse EPYC 9D25 VM with v0.1.8,
+MF, two threads and int8. Do not extrapolate the GCP numbers to every container.
 
 ## Windows RTX 5090 spot-checks (2026-12-04 & 2026-12-13)
 

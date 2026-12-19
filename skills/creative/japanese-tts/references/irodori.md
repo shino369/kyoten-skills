@@ -7,19 +7,20 @@ A flow-matching DiT over 48 kHz DACVAE latents by Aratako
 [code](https://github.com/Aratako/Irodori-TTS)). Output: 16-bit mono, 48 kHz. It predicts each
 utterance's length, synthesizes the full pass, then streams windows ahead of playback.
 
-For **GPU-less Linux x86-64 machines, containers, and Muse VMs**, run v5 / v5-MF on
-[`irodori-cpu`](irodori-cpu.md) instead of `speech.cpp` CPU (~5.8× faster, shared GGUF weights and
-`.voice.gguf` files).
+For CPU-only v5 on Linux x86-64, Linux arm64 or Apple silicon, see
+[`irodori-cpu`](irodori-cpu.md). Both runtimes accept the same reference voice files.
 
 ## Models in speech.cpp
 
-| Name                | Upstream                      | Min speech.cpp | Default file  | Notes                                                                                                      |
-| ------------------- | ----------------------------- | -------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
-| `irodori-tts-v5-mf` | v5-Small-MF (MeanFlow, MIT)   | 0.16.0         | Q8_0, 1.65 GB | 4 steps, fastest v5; tags + `instructions` + continuation, **no** `voice_caption` or CFG                   |
-| `irodori-tts-v5`    | v5-Small (RF, MIT)            | 0.15.0         | Q8_0, 1.66 GB | 40 steps default (`--steps 16` faster); full v5: tags, `voice_caption`, `instructions`, continuation, 60 s |
-| `irodori-tts-mf`    | v4.1-Small-MF (MeanFlow, MIT) | 0.11.3         | F16, 1.92 GB  | 4 steps; emoji control, single `instructions` caption, 30 s limit                                          |
-| `irodori-tts`       | v4.1-Small (RF, MIT)          | 0.11.3         | F16, 1.91 GB  | 40 steps default (`--steps 16` good balance); emoji control, 30 s limit                                    |
-| `irodori-tts-large` | v4-Large (Gemma terms)        | 0.11.3         | Q8_0, 3.88 GB | Follows v4 captions/references closely; 2–4× slower                                                        |
+| Name                  | Upstream                      | Min speech.cpp | Default file  | Notes                                                                                                      |
+| --------------------- | ----------------------------- | -------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `irodori-tts-v5-pdd4` | DeNA v5 PDD4 (MIT)            | 0.19.0         | Q8_0, 1.76 GB | Fixed 4 steps, voice design, fast decoding and continuation                                                |
+| `irodori-tts-v5-pdd2` | DeNA v5 PDD2 (MIT)            | 0.19.0         | Q8_0, 1.76 GB | Fixed 2 steps, best for short lines                                                                        |
+| `irodori-tts-v5-mf`   | v5-Small-MF (MeanFlow, MIT)   | 0.16.0         | Q8_0, 1.65 GB | 4 steps by default, tags + `instructions` + continuation, **no** `voice_caption` or CFG                    |
+| `irodori-tts-v5`      | v5-Small (RF, MIT)            | 0.15.0         | Q8_0, 1.66 GB | 40 steps default (`--steps 16` faster); full v5: tags, `voice_caption`, `instructions`, continuation, 60 s |
+| `irodori-tts-mf`      | v4.1-Small-MF (MeanFlow, MIT) | 0.11.3         | F16, 1.92 GB  | 4 steps; emoji control, single `instructions` caption, 30 s limit                                          |
+| `irodori-tts`         | v4.1-Small (RF, MIT)          | 0.11.3         | F16, 1.91 GB  | 40 steps default (`--steps 16` good balance); emoji control, 30 s limit                                    |
+| `irodori-tts-large`   | v4-Large (Gemma terms)        | 0.11.3         | Q8_0, 3.88 GB | Follows v4 captions/references closely; 2–4× slower                                                        |
 
 `NAME:TYPE` selects another quantization (`irodori-tts-v5:f16`, `irodori-tts-v5:q5_k`,
 `irodori-tts-mf:q5_k`); the codec stays F32, so files shrink less than LLM weights. Avoid
@@ -33,15 +34,30 @@ v5 reworks the control interface over v4.1: **emoji are ignored**, **Japanese `[
 aloud or garbled**, voice and style captions are split into two fields, single-pass output doubles
 to 60 s (1024 tokens), and requests can continue a previous recording.
 
+### PDD4 or PDD2
+
+Start with **PDD4** for fast Japanese speech with a voice caption or reference. Use **PDD2**
+for short independent lines. In the [upstream continuation test](https://github.com/nyosegawa/speech.cpp/blob/v0.20.0/docs/models/irodori-tts.md)
+on a 30-sentence paragraph, PDD2 slurred later words (19.9% CER). RF v5 scored 2.97%,
+PDD4 5.61% and MF 6.89%. Use the separate [latency table](benchmark.md) for short lines.
+
+- Both PDD models have fixed sampling schedules. Omit `steps` and all `cfg_*` fields, including
+  values saved from an RF model. For tunable tag guidance use `irodori-tts-v5`.
+- Only PDD accepts `--codec-decoder` (JSON `codec_decoder`). Both runtimes default to
+  `original`. Try `w768-48k` for faster decoding with similar naturalness or `w384-48k`
+  for the fastest previews. All three produce 48 kHz audio and reuse the same voice files.
+- [E-chan's PDD presets](https://github.com/shino369/echan/blob/main/docs/voice.md) select
+  `w768-48k`. The preset's decoder choice is separate from the runtime default.
+
 ### Voice vs style captions
 
-| Field                               | Controls                                       | Accepted on                               | Limit      | Notes                                                                                                             |
-| ----------------------------------- | ---------------------------------------------- | ----------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------- |
-| `voice_caption` (`--voice-caption`) | **Who speaks** (free-form Japanese or English) | `irodori-tts-v5` with `--voice none` only | 256 tokens | Refused (`invalid_argument`) when a voice file/reference is given; refused (`unsupported`) on `irodori-tts-v5-mf` |
-| `instructions` (`--instructions`)   | **How it is spoken** (emotion, pace, manner)   | `irodori-tts-v5` and `irodori-tts-v5-mf`  | 256 tokens | Works with both designed voices and voice files                                                                   |
+| Field                               | Controls                                       | Accepted on                             | Limit      | Notes                                                                                                             |
+| ----------------------------------- | ---------------------------------------------- | --------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `voice_caption` (`--voice-caption`) | **Who speaks** (free-form Japanese or English) | RF v5, PDD4 or PDD2 with `--voice none` | 256 tokens | Refused (`invalid_argument`) when a voice file/reference is given; refused (`unsupported`) on `irodori-tts-v5-mf` |
+| `instructions` (`--instructions`)   | **How it is spoken** (emotion, pace, manner)   | All four v5 models                      | 256 tokens | Works with both designed voices and voice files                                                                   |
 
 Because `irodori-tts-v5-mf` was distilled without voice captions, design a voice once with
-`irodori-tts-v5 --voice none --voice-caption "..."`, lock the chosen take with `speech voice` (or
+`irodori-tts-v5-pdd4 --voice none --voice-caption "..."`, lock the chosen take with `speech voice` (or
 `irodori-cpu voice`), and use that `.voice.gguf` with `irodori-tts-v5-mf`.
 
 ### v5 tags (English free-form + 7 scoped tags)
@@ -73,7 +89,9 @@ delivery tag at the start changes delivery noticeably.
    | `<emphasis>` | Word or phrase emphasis                                                | Word or short phrase           |
    | `<stress>`   | Strong word stress (rarest in training; `<emphasis>` is more reliable) | Single word                    |
 
-3. **Mapping Drama-style Japanese tags to v5** (used in `kyoten-voice`, all tier-1 tags):
+3. **E-chan's default voice tag map** — E-chan converts these tags before synthesis.
+   When writing input directly for either runtime, use the right column. A custom
+   `irodori.tagMap` can change these mappings.
 
    | Drama tag          | v5 equivalent                                       |
    | ------------------ | --------------------------------------------------- |
@@ -85,17 +103,30 @@ delivery tag at the start changes delivery noticeably.
    | `[心配そうに]`     | `[concerned]`                                       |
    | `[得意げに]`       | `[playfully smug]`                                  |
 
+For a whispered line, choose one of these two forms. The first is the text argument of
+E-chan `say`. The second is the resulting native v5 input.
+
+```text
+[囁き][gentle, breathy]ねえ、[soft inhale]<slow>目を閉じて。</slow>
+<whisper>[gentle, breathy]ねえ、[soft inhale]<slow>目を閉じて。</slow></whisper>
+```
+
+In E-chan, a configured leading tag repeats per sentence and chooses the avatar cue.
+The English tags stay where written. `--cue pat` changes the gesture alone. In native
+input, put a delivery tag where the tone changes, and write each sound once. In a
+sequence such as `[soft inhale][shy, breathy]ねえ。`, keep both tags with the next words.
+
 - **Close scoped tags per sentence when streaming.** `speech.cpp` never cuts inside a scoped tag;
   leaving `<whisper>` open across several sentences delayed first audio from 1.1–2.1 s to 4.0–4.4 s
-  on M4 Pro. Close `</whisper>` at `。！？!?` or before the next tag.
+  on M4 Pro. Close `</whisper>` at the end of the whispered span. Events can stay inside.
 - **Weak tags on some seeds.** A seed can leave `<whisper>` half voiced; retry another seed, or on
   `irodori-tts-v5` raise `cfg_scale_tag` (default `5`; try `8`).
 
 ### Long text and continuation (v5)
 
-- One v5 pass generates up to **60 s** and **1024 tokens** (including `original_text`).
+- Each v5 pass can generate up to **60 s**. The request allows **1024 tokens** including `original_text`.
 - When given a multi-sentence paragraph in `speech.cpp`, v5 speaks sentence 1 alone for fast first
-  audio, then continues the rest in passes up to 59 s (pieces up to 30 s past that).
+  audio. It continues in one pass if both parts fit 60 s, then in pieces of up to 30 s.
 - **Explicit continuation** keeps the same voice and acoustics across separate requests:
 
   ```bash
@@ -110,7 +141,9 @@ delivery tag at the start changes delivery noticeably.
     `original_text`.
   - Both audio and text are required together; one without the other is refused. The model attends
     to at most the last `60 s − new_length` of the preceding audio.
-  - Not supported in `irodori-cpu` (`unsupported`).
+  - For a long recording, trim the audio and transcript to the same final sentences. A transcript
+    that includes words outside the audio window can cause repetitions.
+  - [`irodori-cpu` 0.2.0](irodori-cpu.md) accepts continuation on `say`, `worker` and `serve`.
 
 ### Measured v5 quirks and take QA
 
@@ -124,16 +157,18 @@ delivery tag at the start changes delivery noticeably.
   noise floor near −50 dB in silences (Drama sits near −70 dB), with any voice file.
 - **Voice-file compatibility.** v4.1 and v5 share the same DACVAE codec
   (`67cb1a241c3b75d7c5f46c966fca711e7962422da98f7f32ee2863d39dbe794d`), so existing Irodori
-  `.voice.gguf` files work across v4.1, v5, v5-MF, and `irodori-cpu`.
+  `.voice.gguf` files work across v4.1 and all four v5 models, including PDD on either runtime.
 
 ### v5 options
 
-On top of the shared options (`voice`, `language`, `seed`, `steps`, `seconds` 0.5–60,
+On top of the shared options (`voice`, `language`, `seed`, `seconds` 0.5–60,
 `duration_scale`, `speed` 0.25–4, `instructions`, `keep_tail`, `tail_window_size`,
 `tail_std_threshold`, `tail_mean_threshold`):
 
-- **v5 & v5-MF**: `original_text` (in `speech.cpp`; rejected by `irodori-cpu`).
-- **`irodori-tts-v5` only** (RF guidance & sampler): `voice_caption`, `cfg_scale_text` (3),
+- **All v5 models** accept `original_text` paired with previous audio.
+- **RF and MF** accept `steps`. **RF and both PDD models** accept `voice_caption`
+  with `voice: "none"`. **PDD only** accepts `codec_decoder`.
+- **`irodori-tts-v5` only** (RF guidance and sampler) supports `cfg_scale_text` (3),
   `cfg_scale_speaker` (5), `cfg_scale_instructions` (5; v4 used 3), `cfg_scale_voice_caption` (3),
   `cfg_scale_tag` (5), `cfg_min_t` (0.5), `cfg_max_t` (1), `cfg_min_t_voice_caption` (0.7),
   `cfg_min_t_instructions` (0.7), `cfg_min_t_tag` (0.7), `cfg_guidance_mode` (`independent` or
@@ -183,7 +218,7 @@ Always use a voice file for text of more than one sentence (or use v5 continuati
 
 ```bash
 speech voice irodori-tts-v5-mf ref1.wav ref2.wav name.voice.gguf
-# Or on CPU-only Linux:
+# Or with irodori-cpu:
 irodori-cpu voice ref1.wav ref2.wav name.voice.gguf
 ```
 
@@ -192,15 +227,15 @@ irodori-cpu voice ref1.wav ref2.wav name.voice.gguf
 - For long references on v5, concatenating multiple clean short utterances from the same speaker
   matches how v5 was trained (about 30 s captures most similarity gain; passing multiple clips to
   `speech voice` / `irodori-cpu voice` joins them automatically).
-- One `.voice.gguf` works across every Irodori model (v4.1, v4-Large, v5, v5-MF) and both
+- One `.voice.gguf` works across every Irodori model (v4.1, v4-Large, v5 RF, MF and PDD) and both
   `speech.cpp` and `irodori-cpu`.
 - A `.speaker.safetensors` file from official Speaker Inversion training converts via
   `speech voice <model.gguf> x.speaker.safetensors out.voice.gguf` (works only with that model).
 
 ## Small devices, CPU-only hosts, and browser
 
-- **Linux x86-64 without a GPU (VMs, containers, Muse)**: use [`irodori-cpu`](irodori-cpu.md)
-  (2.4–3.1 GiB RAM, up to 4.03 RTFx on 4 vCPUs in `int8`).
+- **CPU only** — [`irodori-cpu`](irodori-cpu.md) supports Linux x86-64 and arm64
+  and macOS on Apple silicon. Use `--low-memory` if a normal run does not fit.
 - **Browser / WebAssembly**: `speech.cpp` ships a WebAssembly build of `libspeech`
   ([browser docs](https://github.com/nyosegawa/speech.cpp/blob/main/docs/browser.md)).
 - **Phones**: at ~1.0–1.7 GB (`q8_0`/`q5_k`/`q4_k`), Irodori fits mobile devices Drama cannot. A
