@@ -191,13 +191,16 @@ soft closed-mouth or breathy kana inside `<soft>` or `<whisper>`:
   periodicity. To check speaker consistency automatically across many whispered clips, trim
   leading/trailing silence and compare speaker embeddings (e.g., ECAPA cosine similarity of each
   clip against the reference, and the last 2 s against the rest for end-of-take drift).
-- **Fast Japanese whisper & SFX-leak screening with `Haas-ja-v1.5-ONNX`:** For Japanese ASMR
-  batches, [`third-intelligence/Haas-ja-v1.5-ONNX`](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX)
-  (`Haas-ja-v1.5-int8`, `verbatim` mode on CPU ONNX Runtime, >100× real-time) accurately transcribes
-  even pure unvoiced whispers and immediately flags non-verbal ASMR takes that accidentally speak
-  onomatopoeia aloud (clean ear-licking/chupa takes return `""`, while leaked takes immediately
-  print `"れろれろ"`, `"ぺろぺろ"`, `"ごく"`, etc.). Still audit surviving candidates by ear to catch
-  dry rustling, mechanical cadence, or tone shifts that ASR cannot judge.
+- **Fast Japanese whisper & SFX-leak screening with `haas-ja-v1.5`:** On **speech.cpp 0.20.0+**,
+  `speech asr haas-ja-v1.5 out.wav` (or co-loaded via `speech serve <tts> haas-ja-v1.5`, Q8_0
+  0.68 GB, Apache 2.0, `verbatim` mode by default; ~+494 MiB VRAM over PDD4 and ~34 ms p50 on
+  RTX 5090) accurately transcribes even pure unvoiced whispers and immediately flags non-verbal
+  ASMR takes that accidentally speak onomatopoeia aloud (clean ear-licking/chupa takes return `""`,
+  while leaked takes immediately print `"れろれろ"`, `"ぺろぺろ"`, `"ごく"`, etc.). For Python /
+  CPU-only batch screening without `speech.cpp`, [`third-intelligence/Haas-ja-v1.5-ONNX`](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX)
+  (`Haas-ja-v1.5-int8`, `verbatim` mode on CPU ONNX Runtime, >100× real-time) gives the same
+  screen at zero VRAM. Still audit surviving candidates by ear to catch dry rustling, mechanical
+  cadence, or tone shifts that ASR cannot judge.
 - **Always audit final takes by ear—treat ASR as a coarse filter only.** On soft whispers,
   `qwen3-asr-0.6b` produces both false positives on cleanly pronounced words (mishearing whispered
   `バグ` as `僕`, `囁いてて` as `支えてて`, or `ぎゅって` as `急って`) and false negatives on subtle
