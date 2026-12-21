@@ -192,12 +192,16 @@ soft closed-mouth or breathy kana inside `<soft>` or `<whisper>`:
   leading/trailing silence and compare speaker embeddings (e.g., ECAPA cosine similarity of each
   clip against the reference, and the last 2 s against the rest for end-of-take drift).
 - **Fast Japanese whisper & SFX-leak screening with `haas-ja-v1.5`:** On **speech.cpp 0.20.0+**,
-  `speech asr haas-ja-v1.5 out.wav` (or co-loaded via `speech serve <tts> haas-ja-v1.5`, Q8_0
-  0.68 GB, Apache 2.0, `verbatim` mode by default; ~+494 MiB VRAM over PDD4 and ~34 ms p50 on
-  RTX 5090) accurately transcribes even pure unvoiced whispers and immediately flags non-verbal
-  ASMR takes that accidentally speak onomatopoeia aloud (clean ear-licking/chupa takes return `""`,
-  while leaked takes immediately print `"れろれろ"`, `"ぺろぺろ"`, `"ごく"`, etc.). For Python /
-  CPU-only batch screening without `speech.cpp`, [`third-intelligence/Haas-ja-v1.5-ONNX`](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX)
+  `speech asr haas-ja-v1.5 out.wav` (Q8_0 0.68 GB, Apache 2.0, `verbatim` mode by default; ~+494 MiB
+  VRAM over PDD4 and ~34 ms p50 on RTX 5090 when co-loaded without `--add-voice`) accurately
+  transcribes even pure unvoiced whispers and immediately flags non-verbal ASMR takes that
+  accidentally speak onomatopoeia aloud (clean ear-licking/chupa takes return `""`, while leaked
+  takes immediately print `"れろれろ"`, `"ぺろぺろ"`, `"ごく"`, etc.). Note: on `speech.cpp 0.20.0`,
+  do not co-load a TTS model + `haas-ja-v1.5` with `--add-voice <name>=<tts>.voice.gguf` in one
+  `speech serve` process—`--add-voice` is also passed to `haas-ja-v1.5`'s focus mode and fails
+  ([nyosegawa/speech.cpp#307](https://github.com/nyosegawa/speech.cpp/issues/307)); run
+  `speech asr haas-ja-v1.5` standalone instead. For Python / CPU-only batch screening without
+  `speech.cpp`, [`third-intelligence/Haas-ja-v1.5-ONNX`](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX)
   (`Haas-ja-v1.5-int8`, `verbatim` mode on CPU ONNX Runtime, >100× real-time) gives the same
   screen at zero VRAM. Still audit surviving candidates by ear to catch dry rustling, mechanical
   cadence, or tone shifts that ASR cannot judge.
