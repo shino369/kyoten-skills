@@ -81,20 +81,39 @@ A single `[wet kissing sound]` tag often drops or barely registers under a refer
 default guidance. Use compound plural tier-1/2 tags from upstream `docs/tags.csv`, reinforced by
 soft closed-mouth or breathy kana inside `<soft>` or `<whisper>`:
 
-| Desired sound                                              | Tested Irodori v5 pattern                                                                                                                                                                                                        |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Light, dry peck                                            | `<soft>[playful, teasing, breathy][soft kissing sound]ちゅっ……[lip smack]ちゅっ……ふふ。</soft>`                                                                                                                                  |
-| Rapid playful kisses                                       | `<soft>[playful, teasing, breathy][soft kissing sound]ちゅっ、ちゅっ、[wet lip-smacking sounds]ちゅっ……[soft breathy giggle]ふふ。</soft>`                                                                                       |
-| Wet kiss / sucking (`ちゅぱ`, `んちゅぅ`)                  | `<soft>[breathy, intimate][wet sucking and lip-smacking sounds]んむっ……[wet kissing sound]ちゅぱっ……[wet mouth sound and breathy sigh]はぁ……</soft>`                                                                             |
-| Heavy slurp / ear-licking (`じゅるっ`, `れろっ`, `ぺろっ`) | `<whisper>[intimate, breathy][wet mouth and tongue sounds]んっ……[wet licking and sucking sounds]れろっ……ちゅるっ……[wet mouth sound and breathy sigh]はぁ……耳、あついね……</whisper>`                                              |
-| Gulp / swallow                                             | `<whisper>[intimate, breathy][wet sucking and slurping sounds]んっ……[audible swallow]ごくん……[wet mouth sound and breathy sigh]はぁ……</whisper>`                                                                                 |
-| Continuous rhythmic loop (6–8 s)                           | `<soft>[intimate, breathy][accompanied by continuous wet mouth sounds]んむっ……[rhythmic wet mouth sounds]ちゅぷっ……ちゅぱっ……ちゅっ……[wet sucking and lip-smacking sounds]んっ……[wet mouth sound and breathy sigh]はぁ……</soft>` |
-| Speech over wet sounds                                     | `<soft>[murmured with continuous wet mouth sounds]んむっ……すき……[wet mouth and tongue sounds]んっ……もっと、ちかく……[wet mouth sound and breathy sigh]はぁっ……</soft>`                                                            |
+| Desired sound                                              | Tested Irodori v5 pattern                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Light, dry peck                                            | `<soft>[playful, teasing, breathy][soft kissing sound]ちゅっ……[lip smack]ちゅっ……ふふ。</soft>`                                                                                                                                                                                                                                                                                                                              |
+| Rapid playful kisses                                       | `<soft>[playful, teasing, breathy][soft kissing sound]ちゅっ、ちゅっ、[wet lip-smacking sounds]ちゅっ……[soft breathy giggle]ふふ。</soft>`                                                                                                                                                                                                                                                                                   |
+| Wet kiss / sucking (`ちゅぱ`, `んちゅぅ`)                  | `<soft>[breathy, intimate][wet sucking and lip-smacking sounds]んむっ……[wet kissing sound]ちゅぱっ……[wet mouth sound and breathy sigh]はぁ……</soft>`                                                                                                                                                                                                                                                                         |
+| Heavy slurp / ear-licking (`じゅるっ`, `れろっ`, `ぺろっ`) | `<soft>[intimate, breathy][wet mouth and tongue sounds]んっ……[wet licking and sucking sounds]れろっ……ちゅるっ……ぺろっ……[wet sucking and slurping sounds]じゅるっ……ちゅぱっ……[wet mouth sound and breathy sigh]はぁ……</soft>`                                                                                                                                                                                                 |
+| One-take kiss → sighs → gentle ear-licking (25–32 s)       | `<soft>[intimate, breathy][soft inhale][wet kissing sound]んちゅっ……[wet mouth sound and breathy sigh]はぁ……[wet mouth and tongue sounds]んっ……[wet licking and sucking sounds]れろっ……ちゅぱっ……ぺろっ……[wet sucking and slurping sounds]ちゅるっ……ちゅぱっ……[wet mouth sound and breathy sigh]んっ……はぁ……[wet licking and sucking sounds]れろぉ……ぺろっ……ちゅぱっ……[wet mouth sound and breathy sigh]ふぅ……はぁ……</soft>` |
+| Gulp / swallow                                             | `<soft>[intimate, breathy][soft kissing sound]ちゅっ……[pause][audible swallow]んくっ……ごくん……[wet mouth sound and breathy sigh]はぁ……</soft>`                                                                                                                                                                                                                                                                               |
+| Short rhythmic chupa burst (6–8 s)                         | `<soft>[intimate, breathy][accompanied by continuous wet mouth sounds]んむっ……[rhythmic wet mouth sounds]ちゅぷっ……ちゅぱっ……ちゅっ……[wet sucking and lip-smacking sounds]んっ……[wet mouth sound and breathy sigh]はぁ……</soft>`                                                                                                                                                                                             |
+| Speech over wet sounds                                     | `<soft>[murmured with continuous wet mouth sounds]んむっ……すき……[wet mouth and tongue sounds]んっ……もっと、ちかく……[wet mouth sound and breathy sigh]はぁっ……</soft>`                                                                                                                                                                                                                                                        |
 
+- **Use `<soft>[intimate, breathy]` + an anchor for wet ear-licking and chupa—not pure `<whisper>`.**
+  Pure `<whisper>` strips oral resonance and turns `れろっ` / `ぺろっ` into dry rustling or wind noise.
+  Conversely, opening `<soft>` with stacked mood tags (`sweet, gentle, …`) and no anchor causes the
+  model to speak `"ぺろぺろ"` or `"れろ"` aloud. Start with `<soft>[intimate, breathy]` and anchor
+  wet sections with `[wet mouth and tongue sounds]んっ……` before `[wet licking and sucking sounds]`
+  or `[wet sucking and slurping sounds]`. On RF v5, `cfg_scale_tag: 8.0–8.2` with
+  `cfg_scale_speaker: 3.0–3.1` (`cfg_min_t_tag: 0.5`) reliably produces wet SFX without speech
+  leakage.
 - **Pair kana with wet tags—do not rely on bare kana.** Without wet tags, kana like `れろっ` falls
   back to whispered speech (`へろぉ…`); paired with `[wet licking and sucking sounds]` or
   `[wet sucking and slurping sounds]`, `れろっ`, `ぺろっ`, `じゅるっ`, `んちゅぅ`, and `ごくん`
   (with `[audible swallow]`) convert cleanly into realistic SFX.
+- **Keep breathing natural, separate dialogue, and avoid mechanical loops.**
+  - Space `[wet mouth sound and breathy sigh]はぁ……` at natural breathing intervals (~8–10 s apart)
+    rather than every 2–3 s (which loops artificially). For a kiss-to-ear-licking finale, generate the
+    kiss, sighs, and continuous ear-licking in **one `<soft>[intimate, breathy]` take** so room tone
+    and mic proximity never jump at a splice.
+  - Keep extended non-verbal ear-licking/chupa in its own dedicated request rather than mixing long
+    wet SFX and spoken lines in one pass (which lets wet sounds bleed over dialogue).
+  - For extended natural ear-licking/chupa (>10 s), prefer `[wet licking and sucking sounds]` +
+    `[wet sucking and slurping sounds]` over `[rhythmic wet mouth sounds]` + rapid
+    `ちゅぷっ…ちゅぱっ…ちゅっ…`, which can become metronomic or mechanical.
 
 - **Never end an utterance on a bare wet sound tag.** Ending on `[wet kissing sound]` or
   `[wet mouth sound and breathy sigh]` with no trailing speech can clip or cut off (observed:
@@ -125,10 +144,19 @@ soft closed-mouth or breathy kana inside `<soft>` or `<whisper>`:
 
 - **Slow the cadence with `<slow>`, pauses, and `duration_scale`.** Place `[pause]` or
   `[long pause]` between countdown steps (`じゅう……[pause]きゅう……[pause]はち……`), add
-  `[rhythmic breathing]` for guided breathing sync, and pair with `duration_scale: 1.15–1.3` (even
+  `[rhythmic breathing]` for guided breathing sync (keep cues sparse like
+  `すって……[soft inhalation][pause]はいて……[soft breathy exhale]` and ask in `instructions` to avoid
+  short rapid puffs if stray breath bursts appear), and pair with `duration_scale: 1.15–1.3` (even
   on `irodori-tts-v5-pdd2`, `duration_scale: 1.2` produces clean ~25 s hypnotic lines in < 0.4 s
   on GPU). On RF v5, raising `cfg_scale_tag` and `cfg_scale_instructions` to `7–8` while lowering
   `cfg_scale_speaker` to `3–3.5` locks in slow trance delivery.
+- **Isolate extreme unvoiced `<whisper>` lines to prevent voiced drift.** Mixing `<soft>` (for
+  example, countdown steps `6..2`) and `<whisper>` (for `ゼロ` and closing lines) in one request
+  frequently drifts back toward half-voiced speech after a few seconds. Generate lines that must
+  stay 100% unvoiced close-up whisper in a standalone `<whisper>[intimate, close-up whisper, breathy]`
+  request (`cfg_scale_tag: ~8.4`, `cfg_scale_instructions: ~8.0` on RF v5), then splice into the
+  `[pause]` / `[long pause]` silence gap (`~−75 dB` floor) to replace only the target words or phrase
+  without re-rolling accepted neighbors.
 - **Keep continuation windows under ~45–50 s total.** Continuation returns only the new speech
   (splice full Part 1 + Part 2 at assembly). When chaining hypnotic segments via `original_audio`
   (raw base64 WAV, no `data:` prefix) + `original_text`, end Part 1's penultimate span on
@@ -163,6 +191,13 @@ soft closed-mouth or breathy kana inside `<soft>` or `<whisper>`:
   periodicity. To check speaker consistency automatically across many whispered clips, trim
   leading/trailing silence and compare speaker embeddings (e.g., ECAPA cosine similarity of each
   clip against the reference, and the last 2 s against the rest for end-of-take drift).
+- **Fast Japanese whisper & SFX-leak screening with `Haas-ja-v1.5-ONNX`:** For Japanese ASMR
+  batches, [`third-intelligence/Haas-ja-v1.5-ONNX`](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX)
+  (`Haas-ja-v1.5-int8`, `verbatim` mode on CPU ONNX Runtime, >100× real-time) accurately transcribes
+  even pure unvoiced whispers and immediately flags non-verbal ASMR takes that accidentally speak
+  onomatopoeia aloud (clean ear-licking/chupa takes return `""`, while leaked takes immediately
+  print `"れろれろ"`, `"ぺろぺろ"`, `"ごく"`, etc.). Still audit surviving candidates by ear to catch
+  dry rustling, mechanical cadence, or tone shifts that ASR cannot judge.
 - **Always audit final takes by ear—treat ASR as a coarse filter only.** On soft whispers,
   `qwen3-asr-0.6b` produces both false positives on cleanly pronounced words (mishearing whispered
   `バグ` as `僕`, `囁いてて` as `支えてて`, or `ぎゅって` as `急って`) and false negatives on subtle
@@ -172,8 +207,15 @@ soft closed-mouth or breathy kana inside `<soft>` or `<whisper>`:
 
 - **Keep the native format:** 44.1 kHz 16-bit mono for Drama, 48 kHz 16-bit mono for Irodori. Avoid
   unnecessary resampling.
+- **Match loudness gently with soft-knee limiting (do not clip wet peaks).** Wet mouth SFX often
+  hit `0 dB` peaks despite low RMS (`−25` to `−28 dB`). Boosting them by `+4 dB` without limiting
+  causes audible mic-overload crackle; apply modest gain (`+1.5–+2.2 dB`) through a soft-knee
+  limiter (`0.78–0.86` threshold). For closing ear-licking/breath outros, apply a long cosine
+  fade-out (`6–7 s`) followed by ~1 s of silence.
 - **Fade every clip edge (10–20 ms)** with a short linear or cosine fade-in and fade-out to remove
-  DC clicks and pops at splice points.
+  DC clicks and pops at splice points. For surgical single-word swaps inside a multi-beat take
+  (such as fixing one countdown number), cut inside `[pause]` / `[long pause]` silence windows
+  (`~−75 dB`) with 35–40 ms fades.
 - **Use varied, intentional silences between lines** instead of a fixed interval:
   - `0.45–0.65 s` between tightly linked sentences or split clauses
   - `0.9–1.3 s` between conversational beats
