@@ -1,21 +1,21 @@
 # kyoten-skills
 
 Reusable [Agent Skills](https://skills.sh) and [`kyoten plugin`](https://github.com/shino369/kyoten/blob/main/docs/plugins.md)
-hooks originally built for the `claude-code-personal-workspace` / `kyoten` workspace — organized
-under `skills/` and `hooks/`:
+hooks built for the [`kyoten`](https://github.com/shino369/kyoten) workspace — organized under
+`skills/` and `hooks/`:
 
 - `skills/dependencies/` — pnpm dependency and security maintenance (included in `kyoten` by default)
 - `skills/translation/` — EN ↔ JA ↔ zh-TW trilingual translation (included in `kyoten` by default)
 - `skills/engineering/` — design and test-first coding, code review and bug diagnosis, and primary-source research (included in `kyoten` by default)
 - `skills/creative/` — image cutout/recolouring, Unity/KiriKiri game image extraction, PSD flat-colour cleanup, and local Japanese TTS (opt-in)
-- `hooks/` — opt-in lifecycle hook plugins for `kyoten plugin` (e.g. `kyoten-voice` Japanese speech Stop hook)
+- `hooks/` — legacy opt-in lifecycle hook plugins (`kyoten-voice` is deprecated; use [`shino369/echan`](https://github.com/shino369/echan))
 
 ## Install
 
 ### In kyoten (recommended)
 
-The default set (dependencies, translation, and engineering) is pinned in kyoten's `skills-lock.json` and installed
-by `kyoten init` / `pnpm workspace:setup`. Add opt-in skills with
+The default set (`dependencies`, `translation`, and `engineering`) is pinned in kyoten's
+`skills-lock.json` and installed by `kyoten init` / `pnpm workspace:setup`. Add opt-in skills with
 [`kyoten plugin`](https://github.com/shino369/kyoten/blob/main/docs/plugins.md); it records them in
 the git-ignored `skills-lock.local.json`, links them for every harness, and keeps them across
 `kyoten update`:
@@ -49,19 +49,20 @@ npx skills add shino369/kyoten-skills --skill transparent-background --agent cla
 pnpm dlx skills add shino369/kyoten-skills --skill japanese-tts --agent claude-code codex -y
 ```
 
-### Live2D has moved
+## Standalone Companion Repositories
 
-[Live2D From Image](https://github.com/shino369/live2d-from-image) now maintains the skill, examples, scripts and tests in one repository. It turns illustrations, separated PNGs or a PSD into a Cubism model, VTube Studio package and WebGL viewer.
+Several skills and hooks that started in `kyoten-skills` now live in dedicated repositories with
+bundled scripts, tests, and live demos:
 
-If you installed the old copy, save any local edits first. In kyoten, run `pnpm plugin remove --skill live2d-from-image` before adding the new source. Skip removal on a fresh install. After adding it, check that `skills-lock.local.json` lists `shino369/live2d-from-image` for this skill.
+| Repository                                                                    | Status                                        | What it provides                                                                                                                                                                                                                     | Install                                                                                                                                 |
+| ----------------------------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| [`shino369/japanese-tts-asmr`](https://github.com/shino369/japanese-tts-asmr) | Standalone toolkit (`japanese-tts` kept here) | Full Japanese TTS & whispered ASMR skill, **4 zero-dependency Node.js CLI tools** (`audit-take`, `batch-tts`, `assemble-asmr`, `make-voice`), examples, and a [23-second voice demo](https://shino369.github.io/japanese-tts-asmr/). | `npx skills add shino369/japanese-tts-asmr` (or `pnpm plugin add --url shino369/japanese-tts-asmr --skill japanese-tts-asmr` in kyoten) |
+| [`shino369/live2d-from-image`](https://github.com/shino369/live2d-from-image) | Moved out of `kyoten-skills`                  | Turns illustrations, separated PNGs, or a PSD into Live2D Cubism v5 models, VTube Studio packages, and a WebGL viewer ([live demo](https://shino369.github.io/live2d-from-image/)).                                                  | `pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image` (or `pnpm dlx skills add shino369/live2d-from-image`)      |
+| [`shino369/echan`](https://github.com/shino369/echan)                         | Replaces deprecated `hooks/kyoten-voice`      | Local Japanese speech replies, a transparent always-on-top Live2D desktop avatar with lip sync and reactions, plus the `echan` and `asmr` skills.                                                                                    | `pnpm plugin add --url shino369/echan --hook echan --skill echan asmr`                                                                  |
 
-```bash
-# Inside kyoten
-pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
-
-# Other workspaces
-pnpm dlx skills add shino369/live2d-from-image --skill live2d-from-image
-```
+> **Migrating from an old `live2d-from-image` install:** Save any local edits first. In kyoten, run
+> `pnpm plugin remove --skill live2d-from-image` before adding `shino369/live2d-from-image`, then
+> check that `skills-lock.local.json` points to `shino369/live2d-from-image`.
 
 ## Available Skills
 
@@ -81,7 +82,7 @@ pnpm dlx skills add shino369/live2d-from-image --skill live2d-from-image
 ### Engineering (`skills/engineering/`) — Default in `kyoten`
 
 Agents load these on their own when the task fits. Each defers to the repository's own rules
-(AGENTS.md, CONTRIBUTING.md) where they differ.
+(`AGENTS.md`, `CONTRIBUTING.md`) where they differ.
 
 | Skill                                                                | Description                                                                                                                                                            | Runtime |
 | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
@@ -97,28 +98,35 @@ Lauren Tan), [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Mat
 
 Not installed by default during `kyoten` initialization; install individually when needed.
 
-| Skill                                                                       | Description                                                                                                                                                                                                                       | Runtime                                                                                                       |
-| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| [`transparent-background`](skills/creative/transparent-background/SKILL.md) | Turn flat-background images into clean transparent PNGs, fix halos/specks, and recolour separate shapes.                                                                                                                          | `uv` (Python 3.12 + Pillow, NumPy, SciPy)                                                                     |
-| [`game-image-extraction`](skills/creative/game-image-extraction/SKILL.md)   | Extract, convert, and verify images from Unity (`*_Data`/Addressables) and KiriKiri2/Z (`.xp3`/TLG/PSB-PIMG) games.                                                                                                               | `uv` (Python 3.12 + Pillow, optional `UnityPy`)                                                               |
-| [`psd-flats-cleanup`](skills/creative/psd-flats-cleanup/SKILL.md)           | Clean up rough flats in a layered PSD so the paint follows the lineart; writes an editable PSD copy and a review PNG. By [staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper)). | `uv` (Python 3.12 + `psd-tools`, Pillow, NumPy, SciPy)                                                        |
-| [`japanese-tts`](skills/creative/japanese-tts/SKILL.md)                     | Local Japanese speech and ASMR with Drama-3-Japanese or Irodori v4.1 and v5 (RF, MF, PDD4, PDD2). Covers voice design, native tags and E-chan conversion, WAV production, continuation, streaming and benchmarks.                 | `speech.cpp` (Metal, Vulkan or CPU) or `irodori-cpu` (Linux x86-64/arm64 or Apple silicon), optional `ffmpeg` |
+| Skill                                                                       | Description                                                                                                                                                                                                                                                                                                                                                                        | Runtime                                                                                                        |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| [`transparent-background`](skills/creative/transparent-background/SKILL.md) | Turn flat-background images into clean transparent PNGs, fix halos/specks, and recolour separate shapes.                                                                                                                                                                                                                                                                           | `uv` >= 0.9.17 (Python 3.12 + Pillow, NumPy, SciPy)                                                            |
+| [`game-image-extraction`](skills/creative/game-image-extraction/SKILL.md)   | Extract, convert, and verify images from Unity (`*_Data`/Addressables) and KiriKiri2/Z (`.xp3`/TLG/PSB-PIMG) games, with a strict metadata-only verification mode.                                                                                                                                                                                                                 | `uv` >= 0.9.17 (Python 3.12 + Pillow, optional `UnityPy`)                                                      |
+| [`psd-flats-cleanup`](skills/creative/psd-flats-cleanup/SKILL.md)           | Clean up rough flats in a layered PSD so the paint follows the lineart; writes an editable PSD copy and a review PNG. By [staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper)).                                                                                                                                                  | `uv` >= 0.9.17 (Python 3.12 + `psd-tools`, Pillow, NumPy, SciPy)                                               |
+| [`japanese-tts`](skills/creative/japanese-tts/SKILL.md)                     | Local Japanese speech and whispered ASMR with Drama-3-Japanese or Irodori-TTS v5 (RF, MF, PDD4, PDD2) and v4.1: `<soft>`/`<whisper>` separation, wet lip-sound & hypnotic pacing, 60 s continuation, `haas-ja-v1.5` QA, and benchmarks. For the standalone edition with CLI scripts and a demo, see [`shino369/japanese-tts-asmr`](https://github.com/shino369/japanese-tts-asmr). | `speech.cpp` (`0.20.0+` recommended) or `irodori-cpu` (Linux x86-64/arm64 or Apple silicon), optional `ffmpeg` |
 
-## Available Hooks (`hooks/`) — Opt-in
+## Available Hooks (`hooks/`) — Deprecated
 
-Install with `kyoten plugin add --url shino369/kyoten-skills --hook <name>`:
+> [!NOTE]
+> `kyoten-voice` is **deprecated** and superseded by [`shino369/echan`](https://github.com/shino369/echan),
+> which provides local Japanese speech replies, a transparent Live2D desktop avatar, and the `echan`
+> and `asmr` skills. Prefer `pnpm plugin add --url shino369/echan --hook echan --skill echan asmr`
+> for new installs.
 
-| Hook                                           | Description                                                                                                                                                                                                                                                                                                                                                                                                                                        | Runtime                                                                                      |
-| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| [`kyoten-voice`](hooks/kyoten-voice/README.md) | Stop-hook plugin that speaks the agent's final Japanese reply aloud with Drama-3-Japanese, custom sample-voice import (`voice.js import`), automatic emotion tagging (TypeSafe Jev / agent / `agy` / local / rules), ASR take verification, long-reply summaries, optional progress notes, and a `"jev": false` mode that rewrites every line with Haiku / Luna / Hydrogen. Manage it with `kyoten plugin run kyoten-voice on\|off\|status\|test`. | `speech.cpp` (Metal / Vulkan), Drama-3-Japanese `Q4_K` (~22 GB), `ffmpeg`/`ffplay`, Node 24+ |
+Legacy install: `kyoten plugin add --url shino369/kyoten-skills --hook kyoten-voice`:
+
+| Hook                                           | Description                                                                                                                                                                                                                                                                                                                                                                             | Runtime                                                                                                                   |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| [`kyoten-voice`](hooks/kyoten-voice/README.md) | _(Deprecated)_ Stop-hook plugin that speaks the agent's final Japanese reply aloud with Drama-3-Japanese or Irodori-TTS (v4.1 / v5), built-in `echan` / `echan-calm` voices, custom sample import (`voice.js import`), automatic emotion tagging, `qwen3-asr-0.6b` / `cohere-transcribe-2.0` take verification, long-reply summaries, optional progress notes, and `"jev": false` mode. | `speech.cpp` (Metal / Vulkan), Drama-3-Japanese `Q4_K` (~22 GB) or Irodori-TTS (~1.1–3.9 GB), `ffmpeg`/`ffplay`, Node 24+ |
 
 ## Development & Verification
 
-Bundled skill scripts maintain 100% test coverage:
+Requires **Node.js 24+**, **pnpm 12.14.0+** (`corepack enable`), and **`uv` >= 0.9.17** for the
+Python skill test suites. Bundled Node.js and Python skill scripts maintain 100% test coverage:
 
 ```bash
 pnpm install
-pnpm check
+pnpm check   # prettier --check + vitest run --coverage + pytest (100% branch coverage)
 ```
 
 ## License
