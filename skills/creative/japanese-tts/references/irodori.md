@@ -65,7 +65,9 @@ Because `irodori-tts-v5-mf` was distilled without voice captions, design a voice
 Text with no tags tends to sound flat because most v5 training data is tagged; placing even one
 delivery tag at the start changes delivery noticeably.
 
-1. **Free-form `[...]` tags** — lower-case English, 1–3 words, comma-separated inside one bracket.
+1. **Free-form `[...]` tags** — lower-case English descriptors inside square brackets (typically
+   1–3 words comma-separated, though longer compound phrases from upstream `docs/tags.csv` such as
+   `[wet sucking and lip-smacking sounds]` also work cleanly).
    - **Delivery tags** color speech from where they sit until the next delivery tag:
      `[calm, measured narration]`, `[cheerful, animated]`, `[gentle]`, `[cutesy tone]`,
      `[playfully teasing]`, `[playfully exasperated]`, `[playfully smug]`, `[concerned]`,
@@ -120,7 +122,10 @@ sequence such as `[soft inhale][shy, breathy]ねえ。`, keep both tags with the
   leaving `<whisper>` open across several sentences delayed first audio from 1.1–2.1 s to 4.0–4.4 s
   on M4 Pro. Close `</whisper>` at the end of the whispered span. Events can stay inside.
 - **Weak tags on some seeds.** A seed can leave `<whisper>` half voiced; retry another seed, or on
-  `irodori-tts-v5` raise `cfg_scale_tag` (default `5`; try `8`).
+  `irodori-tts-v5` raise `cfg_scale_tag` (default `5`; try `8`). For tested ASMR lip/wet sound
+  recipes (`[wet sucking and lip-smacking sounds]`, `[wet licking and sucking sounds]`) and
+  hypnotic half-whisper tags (`[soothing half-whisper, hypnotic, dreamy]`), see
+  [references/asmr.md](asmr.md).
 
 ### Long text and continuation (v5)
 
@@ -136,13 +141,19 @@ sequence such as `[soft inhale][shy, breathy]ねえ。`, keep both tags with the
     -o next.wav "[gentle]夜には雨が降るでしょう。"
   ```
 
-  - `speech serve`: pass `original_audio` (base64 WAV) and `original_text`.
+  - `speech serve`: pass `original_audio` (raw base64-encoded WAV, no `data:` URI prefix) and
+    `original_text`. The response contains **only the new speech**, not the prompt repeated; splice
+    Part 1 + Part 2 when assembling a track.
   - `speech worker`: send PCM `chunk` lines before `synthesize` (with `sample_rate`) and
     `original_text`.
   - Both audio and text are required together; one without the other is refused. The model attends
     to at most the last `60 s − new_length` of the preceding audio.
-  - For a long recording, trim the audio and transcript to the same final sentences. A transcript
-    that includes words outside the audio window can cause repetitions.
+  - For a long recording, structure Part 1 with self-contained scopes separated by `[long pause]`,
+    locate that pause in the WAV (e.g. `ffmpeg silencedetect`), and trim both WAV and
+    `original_text` to the same final ~10–15 s scope so `original_audio` + new speech stays
+    comfortably under ~45–50 s. Pushing near the 60 s cap (~59 s combined) can drop the first 1–2
+    short words of the continuation or repeat the final word, and a transcript that includes words
+    outside the audio window can cause repetitions.
   - [`irodori-cpu` 0.2.0](irodori-cpu.md) accepts continuation on `say`, `worker` and `serve`.
 
 ### Measured v5 quirks and take QA
