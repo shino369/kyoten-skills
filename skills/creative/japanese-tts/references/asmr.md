@@ -48,14 +48,16 @@ Use full RF v5 when you need adjustable tag strength.
   (on Irodori v5, always close `<whisper>…</whisper>` at the end of each sentence; if a v5 whisper
   comes out half voiced, try another seed or raise `cfg_scale_tag` to ~8 on `irodori-tts-v5`):
 
-| Beat                    | Drama inline tags           | Irodori v5 tags                                                | Irodori v4.1 emoji |
-| ----------------------- | --------------------------- | -------------------------------------------------------------- | ------------------ |
-| Opening ear-whisper     | `[耳元で][囁き]`            | `<whisper>[hushed, breathy]…</whisper>`                        | `👂`               |
-| Close breathy whisper   | `[耳元で][息多めに][囁き]`  | `<whisper>[soft breathy sigh][breathy]…</whisper>`             | `👂😮‍💨`             |
-| Gentle reassurance      | `[優しく][囁き]`            | `<whisper>[gentle]…</whisper>`                                 | `👂🫶`             |
-| Playful teasing, giggle | `[くすくす笑い][囁き]`      | `<whisper>[soft breathy giggle][playfully teasing]…</whisper>` | `👂🤭` / `😏`      |
-| Soft sigh or pause      | `[吐息]` / `[一呼吸おいて]` | `[breathy sigh]` / `[pause]`                                   | `😮‍💨` / `⏸️`        |
-| Sleepy wind-down        | `[眠そうに][囁き]`          | `<whisper>[sleepy, soft]…</whisper>`                           | `👂😪`             |
+| Beat                    | Drama inline tags               | Irodori v5 tags                                                        | Irodori v4.1 emoji |
+| ----------------------- | ------------------------------- | ---------------------------------------------------------------------- | ------------------ |
+| Opening ear-whisper     | `[耳元で][囁き]`                | `<whisper>[hushed, breathy]…</whisper>`                                | `👂`               |
+| Close breathy whisper   | `[耳元で][息多めに][囁き]`      | `<whisper>[soft breathy sigh][breathy]…</whisper>`                     | `👂😮‍💨`             |
+| Gentle reassurance      | `[優しく][囁き]`                | `<whisper>[gentle]…</whisper>`                                         | `👂🫶`             |
+| Playful teasing, giggle | `[くすくす笑い][囁き]`          | `<whisper>[soft breathy giggle][playfully teasing]…</whisper>`         | `👂🤭` / `😏`      |
+| Soft sigh or pause      | `[吐息]` / `[一呼吸おいて]`     | `[breathy sigh]` / `[pause]`                                           | `😮‍💨` / `⏸️`        |
+| Sleepy wind-down        | `[眠そうに][囁き]`              | `<whisper>[sleepy, soft]…</whisper>`                                   | `👂😪`             |
+| Hypnotic / trance cue   | `[ゆっくりと][囁き]`            | `<soft>[soothing half-whisper, hypnotic, dreamy]<slow>…</slow></soft>` | `👂🐢`             |
+| Lip / wet ASMR sound    | `[リップノイズ]` / `[唾液の音]` | `[wet sucking and lip-smacking sounds]んむっ…`                         | `💋` / `👅`        |
 
 ### Worked examples for native engines
 
@@ -72,6 +74,69 @@ so keep it with the intended words even when retrying only part of the sentence.
 
 For a pause with a precise duration, split at that point and insert silence in the edit.
 Tags such as `[long pause]` give an approximate effect.
+
+### Irodori v5 lip, kiss, and wet mouth sounds
+
+A single `[wet kissing sound]` tag often drops or barely registers under a reference voice at
+default guidance. Use compound plural tier-1/2 tags from upstream `docs/tags.csv`, reinforced by
+soft closed-mouth or breathy kana inside `<soft>` or `<whisper>`:
+
+| Desired sound                                              | Tested Irodori v5 pattern                                                                                                                                                                                                        |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Light, dry peck                                            | `<soft>[playful, teasing, breathy][soft kissing sound]ちゅっ……[lip smack]ちゅっ……ふふ。</soft>`                                                                                                                                  |
+| Rapid playful kisses                                       | `<soft>[playful, teasing, breathy][soft kissing sound]ちゅっ、ちゅっ、[wet lip-smacking sounds]ちゅっ……[soft breathy giggle]ふふ。</soft>`                                                                                       |
+| Wet kiss / sucking (`ちゅぱ`, `んちゅぅ`)                  | `<soft>[breathy, intimate][wet sucking and lip-smacking sounds]んむっ……[wet kissing sound]ちゅぱっ……[wet mouth sound and breathy sigh]はぁ……</soft>`                                                                             |
+| Heavy slurp / ear-licking (`じゅるっ`, `れろっ`, `ぺろっ`) | `<whisper>[intimate, breathy][wet mouth and tongue sounds]んっ……[wet licking and sucking sounds]れろっ……ちゅるっ……[wet mouth sound and breathy sigh]はぁ……耳、あついね……</whisper>`                                              |
+| Gulp / swallow                                             | `<whisper>[intimate, breathy][wet sucking and slurping sounds]んっ……[audible swallow]ごくん……[wet mouth sound and breathy sigh]はぁ……</whisper>`                                                                                 |
+| Continuous rhythmic loop (6–8 s)                           | `<soft>[intimate, breathy][accompanied by continuous wet mouth sounds]んむっ……[rhythmic wet mouth sounds]ちゅぷっ……ちゅぱっ……ちゅっ……[wet sucking and lip-smacking sounds]んっ……[wet mouth sound and breathy sigh]はぁ……</soft>` |
+| Speech over wet sounds                                     | `<soft>[murmured with continuous wet mouth sounds]んむっ……すき……[wet mouth and tongue sounds]んっ……もっと、ちかく……[wet mouth sound and breathy sigh]はぁっ……</soft>`                                                            |
+
+- **Pair kana with wet tags—do not rely on bare kana.** Without wet tags, kana like `れろっ` falls
+  back to whispered speech (`へろぉ…`); paired with `[wet licking and sucking sounds]` or
+  `[wet sucking and slurping sounds]`, `れろっ`, `ぺろっ`, `じゅるっ`, `んちゅぅ`, and `ごくん`
+  (with `[audible swallow]`) convert cleanly into realistic SFX.
+
+- **Never end an utterance on a bare wet sound tag.** Ending on `[wet kissing sound]` or
+  `[wet mouth sound and breathy sigh]` with no trailing speech can clip or cut off (observed:
+  `-0.6 dB` tail spike). Always land on a sigh or short phrase (`はぁ……`, `……好きだよ。`).
+- **Avoid stacking `<slow>` and high `duration_scale` (> 1.15) on onomatopoeia.** Over-stretching
+  kana like `れろっ` (`duration_scale: 1.35` inside `<slow>`) turns sound effects back into
+  vocalized syllables. Keep `duration_scale` at `1.0–1.15` for wet kana. When mixing hypnotic slow
+  speech and wet sounds in one request, use `duration_scale: 1.15` and wrap only the spoken
+  hypnotic phrase in `<slow>`, leaving wet tags and kana outside `<slow>`.
+- **RF v5 tuning vs fast models.** On `irodori-tts-v5`, raise `cfg_scale_tag` to `7–8`, lower
+  `cfg_scale_speaker` to `3–3.5`, optionally set `cfg_min_t_tag: 0.5`, and add matching
+  `instructions` (for example 「耳元でリップ音や水音をリアルに鳴らしながら、吐息多めに囁く。」).
+  Designing a fresh close-mic take with `--voice none --voice-caption` produces the wettest
+  texture; freeze a good take to `.voice.gguf` for reuse. Fast models (`irodori-tts-v5-pdd2`,
+  `irodori-tts-v5-mf`) also produce clean lip/chupa sounds with the same tags when CFG is omitted.
+
+### Irodori v5 hypnotic and sleep-induction voice
+
+- **Prefer half-whisper over pure `<whisper>` for trance pacing.** Pure `<whisper>` removes most
+  vocal pitch and can feel light or brisk. Wrapping the line in `<soft>` with
+  `[soothing half-whisper, hypnotic, dreamy]` or `[hypnotic tone, soothing half-whisper, languid]`
+  keeps warm low vocal pitch alongside breathiness, and `[trailing into a whisper]` melts the
+  ending into pure breath:
+
+  ```text
+  <soft>[soothing half-whisper, hypnotic, dreamy]<slow>ふぅ……[soft breathy exhale]肩の力、抜いて……[pause]すって……[long pause]はいて……</slow>[soft inhalation]そう、えらいね……[trailing into a whisper]ゆっくり、沈んでいこうね……</soft>
+  ```
+
+- **Slow the cadence with `<slow>`, pauses, and `duration_scale`.** Place `[pause]` or
+  `[long pause]` between countdown steps (`じゅう……[pause]きゅう……[pause]はち……`), add
+  `[rhythmic breathing]` for guided breathing sync, and pair with `duration_scale: 1.15–1.3` (even
+  on `irodori-tts-v5-pdd2`, `duration_scale: 1.2` produces clean ~25 s hypnotic lines in < 0.4 s
+  on GPU). On RF v5, raising `cfg_scale_tag` and `cfg_scale_instructions` to `7–8` while lowering
+  `cfg_scale_speaker` to `3–3.5` locks in slow trance delivery.
+- **Keep continuation windows under ~45–50 s total.** Continuation returns only the new speech
+  (splice full Part 1 + Part 2 at assembly). When chaining hypnotic segments via `original_audio`
+  (raw base64 WAV, no `data:` prefix) + `original_text`, end Part 1's penultimate span on
+  `[long pause]` with a closed scope (`</soft>`), trim the WAV at that pause to the final
+  self-contained ~10–15 s scope, and pass its exact tagged text verbatim. In testing, feeding an
+  untrimmed ~34 s clip into a ~25 s continuation (~59 s combined) dropped opening words and
+  repeated the final word, whereas trimming the prompt to 10.7 s (~34 s combined) produced a
+  57 s seamless track with zero dropped or repeated words.
 
 ## 3. Generate, retry, and audit every segment
 
